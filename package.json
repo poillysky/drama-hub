@@ -1,0 +1,13 @@
+{
+  "name": "drama-hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "聚合短剧 · 正经 / 私密 双区短剧聚合服务",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "dev": "node --watch server/index.mjs",
+    "smoke": "node scripts/smoke.mjs"
+  }
+}

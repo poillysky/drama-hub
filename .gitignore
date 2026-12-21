@@ -1,0 +1,5 @@
+.DS_Store
+.screenshots/
+duanju-refs/
+data/health.json
+data/plugins/

@@ -1,0 +1,9 @@
+{
+  "disabled": [],
+  "urls": {
+    "hongguo": "https://raw.githubusercontent.com/poillysky/poillypulgins/main/drama-hub/hongguo.js"
+  },
+  "proxy": {
+    "hongguo": false
+  }
+}

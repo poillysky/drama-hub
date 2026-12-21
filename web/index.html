@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-density="comfortable">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e0e12" id="themeColor">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>聚合短剧</title>
+  <link rel="stylesheet" href="/style.css?v=20261117d">
+</head>
+<body>
+  <header class="topbar" id="topbar">
+    <div class="brand">聚合短剧</div>
+    <nav class="tiers" id="tiers">
+      <button data-tier="serious" class="active">正经</button>
+      <button data-tier="private">私密</button>
+    </nav>
+    <form class="search" id="searchForm" role="search">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16.2 16.2 20.5 20.5"/></svg>
+      <input id="searchInput" type="search" placeholder="搜索片名" autocomplete="off" enterkeyhint="search">
+      <button class="search-clear hidden" id="searchClear" type="button" aria-label="清除">×</button>
+    </form>
+    <button class="icon-btn" id="manageBtn" aria-label="源管理" title="源管理">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3.5 7h9M17 7h3.5M3.5 17h4M11.5 17h9"/>
+        <circle cx="14.8" cy="7" r="2.3"/><circle cx="9.2" cy="17" r="2.3"/>
+      </svg>
+    </button>
+  </header>
+
+  <main id="app"></main>
+
+  <nav class="tabbar" id="tabbar">
+    <button data-view="browse" class="active">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h7v7H4zM13 6h7v7h-7zM4 15h7v5H4zM13 15h7v5h-7z"/></svg>
+      <span>浏览</span>
+    </button>
+    <button data-view="history">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg>
+      <span>历史</span>
+    </button>
+    <button data-view="favorites">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.8l2.3 4.7 5.2.8-3.8 3.7.9 5.2-4.6-2.4-4.6 2.4.9-5.2L4.5 10.3l5.2-.8z"/></svg>
+      <span>收藏</span>
+    </button>
+    <button data-view="settings">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="3.2"/>
+        <path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M18 6l-1.4 1.4M7.4 16.6 6 18"/>
+      </svg>
+      <span>设置</span>
+    </button>
+  </nav>
+
+  <div class="overlay hidden" id="detailOverlay"></div>
+  <div class="overlay hidden" id="playerOverlay"></div>
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="/vendor/hls.light.min.js?v=20261117d"></script>
+  <script src="/app.js?v=20261117d"></script>
+</body>
+</html>

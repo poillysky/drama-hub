@@ -1,0 +1,29 @@
+name: drama-hub
+
+services:
+  drama-hub:
+    image: poillysky/rexhub:1.0.1
+    container_name: drama-hub
+    restart: always
+    # 复用 RexHub 镜像里的 Node 22 运行时，不需要额外拉取或构建镜像
+    entrypoint: ["node"]
+    command: ["server/index.mjs"]
+    working_dir: /app
+    ports:
+      - "8787:8787"
+    environment:
+      TZ: Asia/Shanghai
+      PORT: "8787"
+      HOST: "0.0.0.0"
+    volumes:
+      # 不能整目录挂 /app：镜像声明了 VOLUME /app/data，匿名卷会盖住挂载的 data/sources
+      - ./server:/app/server
+      - ./data:/app/data
+      - ./plugins:/app/plugins
+      - ./web:/app/web
+      - ./package.json:/app/package.json:ro
+    dns:
+      - 223.5.5.5
+      - 8.8.8.8
+    mem_limit: 1g
+    memswap_limit: 1g

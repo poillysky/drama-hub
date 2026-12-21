@@ -1,0 +1,33 @@
+{
+  "playback": {
+    "autoNext": true,
+    "rememberProgress": true,
+    "resumeThresholdSec": 10,
+    "muteOnStartup": false,
+    "volume": 1,
+    "rate": 1,
+    "playbackFallback": true,
+    "adFilter": true,
+    "prefetch": true,
+    "prefetchCount": 24
+  },
+  "ui": {
+    "theme": "light",
+    "density": "comfortable",
+    "showRemarks": true
+  },
+  "network": {
+    "segConcurrency": 3,
+    "imageCacheMB": 256,
+    "segmentCacheMB": 512,
+    "segmentCacheTTLMin": 30
+  },
+  "proxy": {
+    "url": "http://192.168.2.88:7893",
+    "enabled": true
+  },
+  "sources": {
+    "order": [],
+    "hidden": []
+  }
+}
