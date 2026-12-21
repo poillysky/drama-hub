@@ -6,7 +6,7 @@ import { proxyAgentFor } from "./kernel/proxy.mjs";
 import { fail } from "./kernel/errors.mjs";
 import { stripAdGroups, collectSegmentTargets, isVodPlaylist } from "./kernel/m3u8ad.mjs";
 import { segmentCache, isCacheableSegment } from "./kernel/mediacache.mjs";
-import { prefetchSegments } from "./kernel/segqueue.mjs";
+import { prefetchSegments, fetchThroughCache } from "./kernel/segqueue.mjs";
 import { getSettings } from "./kernel/settings.mjs";
 
 /**
@@ -137,7 +137,11 @@ export async function handleStream(req, res, url) {
   const cacheable = req.method === "GET" && !wantsRange;
   if (cacheable && isCacheableSegment(target, "")) {
     const hit = segmentCache.get(target);
-    if (hit) return serveCached(res, hit);
+    if (hit) return serveCached(res, hit, target);
+    // 播放 miss 与预热共用信号量与同 URL 合并，避免绕过 segConcurrency 并发打上游。
+    await fetchThroughCache(target, () => loadSegmentBuffer(target, openOptions));
+    const loaded = segmentCache.get(target);
+    if (loaded) return serveCached(res, loaded, target);
   }
 
   let result;
@@ -213,8 +217,13 @@ async function servePlaylist(req, res, { upstream, finalUrl, token, tokenKey, se
           opened.res.resume();
           return null;
         }
+        const rawType = String(opened.res.headers["content-type"] || "video/mp2t");
+        if (/mpegurl/i.test(rawType)) {
+          opened.res.resume();
+          return null;
+        }
         const buf = await readAll(opened.res, MAX_SEGMENT_BYTES);
-        return { contentType: String(opened.res.headers["content-type"] || "video/mp2t"), buf };
+        return { contentType: normalizeMediaType(segment, rawType), buf };
       };
       prefetchSegments(targets, loader).catch(() => {});
     }
@@ -235,9 +244,38 @@ function upstreamHeadersOf(token) {
 
 /* ---------------- 媒体 ---------------- */
 
-function serveCached(res, hit) {
+/** 供队列/缓存统一入口：整片读入内存（<=8MB），失败返回 null 交给普通流式路径兜底。 */
+async function loadSegmentBuffer(target, openOptions) {
+  const opened = await openFollow(target, openOptions);
+  const status = opened.res.statusCode || 502;
+  if (status !== 200) {
+    opened.res.resume();
+    return null;
+  }
+  const rawType = String(opened.res.headers["content-type"] || "");
+  if (/mpegurl/i.test(rawType)) {
+    opened.res.resume();
+    return null;
+  }
+  const declared = Number(opened.res.headers["content-length"] || 0);
+  if (declared > MAX_SEGMENT_BYTES) {
+    opened.res.resume();
+    return null;
+  }
+  let buf;
+  try {
+    buf = await readAll(opened.res, MAX_SEGMENT_BYTES);
+  } catch {
+    try { opened.res.destroy(); } catch {}
+    return null;
+  }
+  if (!buf.length) return null;
+  return { contentType: normalizeMediaType(target, rawType || "video/mp2t"), buf };
+}
+
+function serveCached(res, hit, target) {
   res.writeHead(200, {
-    "content-type": hit.contentType || "video/mp2t",
+    "content-type": normalizeMediaType(target, hit.contentType || "video/mp2t"),
     "content-length": hit.bytes,
     "accept-ranges": "bytes",
     "access-control-allow-origin": "*",

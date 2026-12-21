@@ -33,6 +33,24 @@ const MEDIA_IV = Buffer.from("97b60394abc2fbe1", "utf8");
 const XOR_KEY = Buffer.from("2019ysapp7527", "utf8");
 const XOR_PREFIX = 100;
 const MAX_BYTES = 8 << 20;
+const PRIVATE_CODE = String(process.env.PRIVATE_ACCESS_CODE || "");
+
+/**
+ * 封面访问签名：配置了私密区访问码时，后端在改写封面地址时附带 k 参数，
+ * 避免 /api/cover 被没有访问码的客户端直接当作解密封面代理使用。
+ * 签名只依赖 URL 与访问码，无状态、不占内存。
+ */
+export function signCover(url) {
+  if (!PRIVATE_CODE) return "";
+  return crypto.createHmac("sha256", PRIVATE_CODE).update(String(url)).digest("hex").slice(0, 32);
+}
+
+function verifyCover(url, given) {
+  if (!PRIVATE_CODE) return true;
+  const expected = Buffer.from(signCover(url));
+  const actual = Buffer.from(String(given || ""));
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
 
 export function isEncryptedCover(url) {
   try {
@@ -74,6 +92,7 @@ function hostOf(url) {
 
 export async function handleCover(req, res, url) {
   const source = url.searchParams.get("u") || "";
+  if (!verifyCover(source, url.searchParams.get("k"))) return send(res, 401, "封面访问未授权");
   if (!isEncryptedCover(source)) return send(res, 403, "封面地址不在允许范围内");
 
   const cached = imageCache.get(source);

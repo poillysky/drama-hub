@@ -36,6 +36,8 @@ const state = {
   // 聚合搜索：按源分组的结果（后端 /api/search?source=all）
   searchGroups: [],
   view: "browse",
+  // 源管理里改动过源列表/排序/隐藏后置位，回到浏览页时重新拉源与首页。
+  browseStale: false,
   accessCode: localStorage.getItem("dh_access") || "",
   settings: {
     playback: {
@@ -76,6 +78,8 @@ let playerTimer = null;
 const playCache = new Map();
 // 手动选择的清晰度（空串=自动，高码率优先逐档降级）。只对本地解密流生效。
 let playTier = "";
+// 当前播放器的媒体释放回调：切集/关闭时暂停并销毁旧 video，同时落最后一次进度。
+let releasePlayerMedia = null;
 
 /* ---------------- 基础 ---------------- */
 
@@ -219,7 +223,19 @@ function setView(view) {
   for (const btn of tabbar.querySelectorAll("button[data-view]")) {
     btn.classList.toggle("active", btn.dataset.view === view);
   }
-  if (view === "browse") return renderBrowse();
+  if (view === "browse") {
+    if (state.browseStale) {
+      state.browseStale = false;
+      loadSources()
+        .then(() => loadHome())
+        .catch((error) => {
+          toast(error.message);
+          renderBrowse();
+        });
+      return;
+    }
+    return renderBrowse();
+  }
   if (view === "history") return renderHistory();
   if (view === "favorites") return renderFavorites();
   if (view === "settings") return renderSettings();
@@ -416,11 +432,11 @@ async function loadSearch(page) {
     if (state.tier === "serious") {
       const data = await api(
         `/search?source=all&tier=serious` +
-          `&wd=${encodeURIComponent(state.searchWord)}&page=1`,
+          `&wd=${encodeURIComponent(state.searchWord)}&page=${page}`,
       );
-      state.searchGroups = Array.isArray(data.groups) ? data.groups : [];
+      mergeSearchGroups(page, data);
       state.items = [];
-      state.page = 1;
+      state.page = page;
       state.hasMore = false;
       if (data.errors && data.errors.length) toast(data.errors.length + " 个源搜索失败");
     } else {
@@ -440,6 +456,41 @@ async function loadSearch(page) {
     state.loading = false;
     renderBrowse();
   }
+}
+
+// 聚合搜索分页合并：第 2 页起把各源新条目拼到已有分组上；
+// 本页没返回条目的源（且不在 errors 里）说明后面没有更多了。
+function mergeSearchGroups(page, data) {
+  const incoming = (Array.isArray(data.groups) ? data.groups : []).map((group) => ({
+    ...group,
+    items: Array.isArray(group.items) ? group.items : [],
+  }));
+  if (page === 1) {
+    state.searchGroups = incoming;
+    return;
+  }
+  const previous = new Map(state.searchGroups.map((group) => [group.source, group]));
+  const errorIds = new Set((data.errors || []).map((row) => row.id));
+  const merged = [];
+  const seen = new Set();
+  for (const group of incoming) {
+    seen.add(group.source);
+    const old = previous.get(group.source);
+    if (old) {
+      old.items = old.items.concat(group.items);
+      old.page = group.page;
+      old.hasMore = Boolean(group.hasMore);
+      merged.push(old);
+    } else {
+      merged.push(group);
+    }
+  }
+  for (const group of state.searchGroups) {
+    if (seen.has(group.source)) continue;
+    if (!errorIds.has(group.source)) group.hasMore = false;
+    merged.push(group);
+  }
+  state.searchGroups = merged;
 }
 
 // 聚合搜索结果：每个来源一组，组内海报网格。
@@ -464,6 +515,13 @@ function renderSearchGroups() {
     for (const item of group.items) grid.append(posterCard(item));
     sec.append(grid);
     app.append(sec);
+  }
+  if (state.loading) {
+    app.append(el("div", "hint", "加载中…"));
+  } else if (state.searchGroups.some((group) => group.hasMore)) {
+    const more = el("button", "more", "加载更多");
+    more.onclick = () => loadSearch(state.page + 1);
+    app.append(more);
   }
 }
 
@@ -727,6 +785,18 @@ function findHistory(series, episode) {
   return list.find((row) => row.key === historyKey(series.source, episode.id)) || null;
 }
 
+// 某条线路里最近看过的一集（历史列表按时间倒序，第一个命中的就是最新）。
+function latestHistoryFor(series, episodes) {
+  const byKey = new Map();
+  for (const ep of episodes) byKey.set(historyKey(series.source, ep.id), ep);
+  const list = readLocal(HISTORY_KEY, []);
+  for (const row of list) {
+    const ep = byKey.get(row.key);
+    if (ep && Number(row.position) > 0) return { history: row, episode: ep };
+  }
+  return null;
+}
+
 function mediaRow(entry, { progress = false, onDelete } = {}) {
   const row = el("div", "media-row");
   if (entry.pic) {
@@ -905,20 +975,18 @@ async function openDetail(item) {
   playBtn.onclick = () => {
     const route = currentRoute();
     if (!route.episodes.length) return;
-    const history = findHistory(data, route.episodes[0]);
-    const resumeEp = history
-      ? route.episodes.find((ep) => ep.id === history.epId) || route.episodes[0]
-      : route.episodes[0];
+    const latest = latestHistoryFor(data, route.episodes);
+    const resumeEp = latest ? latest.episode : route.episodes[0];
     openPlayer(data, resumeEp, route);
   };
   actions.append(playBtn);
 
   const paintActions = () => {
     const route = currentRoute();
-    const history = findHistory(data, route.episodes[0]);
+    const latest = latestHistoryFor(data, route.episodes);
     playBtn.disabled = !route.episodes.length;
-    playBtn.textContent = history && history.position > 0
-      ? "继续播放 · " + (history.epName || route.episodes[0].name)
+    playBtn.textContent = latest
+      ? "继续播放 · " + (latest.history.epName || latest.episode.name)
       : "开始播放";
   };
 
@@ -1031,6 +1099,11 @@ async function fetchPlay(source, flag, id, tier = "") {
 
 function stopPlayer() {
   playerGen += 1;
+  if (releasePlayerMedia) {
+    const release = releasePlayerMedia;
+    releasePlayerMedia = null;
+    release();
+  }
   if (playerTimer) {
     clearTimeout(playerTimer);
     playerTimer = null;
@@ -1039,12 +1112,20 @@ function stopPlayer() {
     hls.destroy();
     hls = null;
   }
+  // 关闭播放器后回到自动清晰度，避免上一部手动选的档位带到下一部。
+  playTier = "";
   playerOverlay.innerHTML = "";
   hide(playerOverlay);
 }
 
 async function openPlayer(series, episode, route) {
-  // 切集 / 重开时先释放上一条 HLS 实例与待执行的重试，否则旧实例会继续拉流
+  const gen = ++playerGen;
+  // 切集 / 重开时先释放上一条 video 与 HLS 实例、待执行的重试，否则旧实例会继续出声/拉流。
+  if (releasePlayerMedia) {
+    const release = releasePlayerMedia;
+    releasePlayerMedia = null;
+    release();
+  }
   if (hls) {
     hls.destroy();
     hls = null;
@@ -1053,7 +1134,6 @@ async function openPlayer(series, episode, route) {
     clearTimeout(playerTimer);
     playerTimer = null;
   }
-  const gen = ++playerGen;
   playerOverlay.innerHTML = "";
   show(playerOverlay);
 
@@ -1068,6 +1148,12 @@ async function openPlayer(series, episode, route) {
   const routeName = currentRoute.name || "线路" + (routeIndex + 1);
   const eps = currentRoute.episodes;
   const index = eps.findIndex((ep) => ep.id === episode.id);
+  // 不同线路的分集 id 可能不同，换线路时按集序号映射到新线路的对应分集。
+  const episodeInRoute = (targetRoute) => {
+    const list = targetRoute && Array.isArray(targetRoute.episodes) ? targetRoute.episodes : [];
+    if (!list.length) return episode;
+    return list[Math.min(Math.max(index, 0), list.length - 1)] || episode;
+  };
   const prefs = state.settings.playback;
   const MAX_RETRY = 3;
 
@@ -1116,7 +1202,7 @@ async function openPlayer(series, episode, route) {
       const nextRoute = routes[(routeIndex + 1) % routes.length];
       saveRoutePref(series.source, nextRoute.name);
       toast("已切换到 " + (nextRoute.name || "备用线路"));
-      openPlayer(series, episode, nextRoute);
+      openPlayer(series, episodeInRoute(nextRoute), nextRoute);
     };
     tools.append(routeBtn);
   }
@@ -1224,6 +1310,12 @@ async function openPlayer(series, episode, route) {
     if (video.parentNode) video.remove();
   };
 
+  // 关闭/切集时由外层调用：先补记最后一次进度，再暂停并销毁 video 与 HLS。
+  releasePlayerMedia = () => {
+    recordHistory(series, episode, video);
+    cleanupMedia();
+  };
+
   const giveUp = (reason) => {
     if (!isAlive()) return;
     cleanupMedia();
@@ -1239,7 +1331,11 @@ async function openPlayer(series, episode, route) {
     box.append(retry);
     if (routes.length > 1) {
       const swap = el("button", "ghost", "换线路");
-      swap.onclick = () => openPlayer(series, episode, routes[(routeIndex + 1) % routes.length]);
+      swap.onclick = () => {
+        const nextRoute = routes[(routeIndex + 1) % routes.length];
+        saveRoutePref(series.source, nextRoute.name);
+        openPlayer(series, episodeInRoute(nextRoute), nextRoute);
+      };
       box.append(swap);
     }
     stage.append(box);
@@ -1255,7 +1351,7 @@ async function openPlayer(series, episode, route) {
         const nextRoute = routes[(routeIndex + 1) % routes.length];
         saveRoutePref(series.source, nextRoute.name);
         toast("当前线路多次失败，已切到 " + (nextRoute.name || "备用线路"));
-        openPlayer(series, episode, nextRoute);
+        openPlayer(series, episodeInRoute(nextRoute), nextRoute);
         return;
       }
       giveUp(reason);
@@ -1305,7 +1401,7 @@ async function openPlayer(series, episode, route) {
       return;
     }
     tierMenu = el("div", "tier-menu");
-    const current = playTier || (lastPlay && lastPlay.quality) || "";
+    const current = (lastPlay && lastPlay.quality) || playTier || "";
     const auto = el("button", "tier-item" + (playTier ? "" : " active"), "自动 · 1080P 优先");
     auto.onclick = () => replayWithTier("");
     tierMenu.append(auto);
@@ -1355,7 +1451,8 @@ async function openPlayer(series, episode, route) {
     const canSwitch = Boolean(data.noDirect) && /\/api\/hg\/stream/.test(String(data.url || ""));
     quality.onclick = canSwitch ? () => openQualityMenu() : null;
     quality.classList.toggle("clickable", canSwitch);
-    const shown = String(playTier || data.quality || "");
+    // 以服务端回传的实际档位为准；playTier 只是请求值，源降级时不能拿它当真实清晰度。
+    const shown = String(data.quality || playTier || "");
     if (shown) {
       const label = shown.toUpperCase();
       quality.textContent = (data.degraded ? "已降级 " : "") + label + (canSwitch ? " ▾" : "");
@@ -1702,10 +1799,7 @@ function renderSettings() {
         desc: "在海报下方显示「更新至第 N 集」等标签",
         control: toggleControl(
           () => state.settings.ui.showRemarks,
-          (v) => {
-            saveSettings("ui", { showRemarks: v });
-            renderBrowse();
-          },
+          (v) => saveSettings("ui", { showRemarks: v }),
         ),
       }),
     ]),
@@ -1892,6 +1986,28 @@ function renderSettings() {
         desc: "聚合短剧 · 服务端 " + location.host,
         control: el("span", "setting-value", state.sources.length + " 个源"),
       }),
+      settingRow({
+        icon: "trash",
+        title: "恢复默认设置",
+        desc: "重置播放、界面、缓存与代理配置（不影响本地历史与收藏）",
+        control: (() => {
+          const btn = el("button", "ghost danger", "重置");
+          btn.onclick = async () => {
+            if (!window.confirm("恢复全部设置为默认值？")) return;
+            try {
+              const data = await api("/settings", { method: "POST", body: JSON.stringify({ reset: true }) });
+              if (data && data.settings) state.settings = data.settings;
+              applyTheme();
+              state.browseStale = true;
+              renderSettings();
+              toast("已恢复默认设置");
+            } catch (error) {
+              toast(error.message);
+            }
+          };
+          return btn;
+        })(),
+      }),
     ]),
   );
 
@@ -1970,7 +2086,7 @@ async function renderManage() {
     { tier: "private", title: "私密源" },
   ];
   for (const group of groups) {
-    const list = rows.filter((row) => row.tier === group.tier);
+    const list = orderedSources(rows.filter((row) => row.tier === group.tier));
     const section = el("section", "source-group");
     const groupHead = el("div", "source-group-head");
     groupHead.append(el("h3", null, group.title));
@@ -1978,7 +2094,7 @@ async function renderManage() {
     section.append(groupHead);
     if (!list.length) section.append(el("div", "hint", "暂无源"));
     const table = el("div", "source-list");
-    for (const row of list) table.append(renderSourceRow(row));
+    for (const row of list) table.append(renderSourceRow(row, list));
     section.append(table);
     app.append(section);
   }
@@ -2019,6 +2135,13 @@ function renderPluginRow(row) {
   else if (row.loaded) title.append(el("span", "health ok", "运行中"));
   else title.append(el("span", "health cooling", "未加载"));
   left.append(title);
+  left.append(
+    el(
+      "div",
+      "source-url",
+      "挂载 " + (row.mount || "-") + " · " + (row.key ? "KEY 已配置" : "KEY 内置默认"),
+    ),
+  );
   left.append(el("div", "source-url", "更新于 " + formatPluginTime(row.updatedAt)));
   if (row.error) left.append(el("div", "source-error", row.error));
   item.append(left);
@@ -2026,6 +2149,23 @@ function renderPluginRow(row) {
   const actions = el("div", "source-actions");
   const upload = el("button", "ghost", "上传更新");
   upload.onclick = () => openPluginUpload(row);
+  const keyBtn = el("button", "ghost", row.key ? "改 KEY" : "设 KEY");
+  keyBtn.title = "设置插件 RELAY_KEY（留空恢复插件内置默认）";
+  keyBtn.onclick = async () => {
+    const value = window.prompt("插件 RELAY_KEY（留空使用插件内置默认）", row.key || "");
+    if (value == null) return;
+    try {
+      const next = value.trim();
+      await api(`/plugins/${encodeURIComponent(row.id)}/key`, {
+        method: "POST",
+        body: JSON.stringify({ key: next }),
+      });
+      toast(next ? "KEY 已保存" : "已恢复默认 KEY");
+      renderManage();
+    } catch (error) {
+      toast(error.message);
+    }
+  };
   const reload = el("button", "ghost", "重新加载");
   reload.title = "重新读取 plugins/ 下的文件，不用重启进程";
   reload.onclick = async () => {
@@ -2053,7 +2193,7 @@ function renderPluginRow(row) {
       toast(error.message);
     }
   };
-  actions.append(upload, reload, toggle);
+  actions.append(upload, keyBtn, reload, toggle);
   item.append(actions);
   return item;
 }
@@ -2147,7 +2287,34 @@ function openPluginUpload(target) {
   document.body.append(overlay);
 }
 
-function renderSourceRow(row) {
+function orderedSources(rows) {
+  const order = Array.isArray(state.settings.sources.order) ? state.settings.sources.order : [];
+  const rank = (id) => {
+    const idx = order.indexOf(id);
+    return idx < 0 ? order.length + 1 : idx;
+  };
+  return rows.slice().sort((a, b) => rank(a.id) - rank(b.id));
+}
+
+// 调整同分区内源的顺序：把该分区的新顺序写回 settings.sources.order，浏览页按此顺序展示。
+function reorderTierSources(rowId, tierList, delta) {
+  const ids = tierList.map((row) => row.id);
+  const pos = ids.indexOf(rowId);
+  const target = pos + delta;
+  if (pos < 0 || target < 0 || target >= ids.length) return;
+  [ids[pos], ids[target]] = [ids[target], ids[pos]];
+  const current = Array.isArray(state.settings.sources.order) ? state.settings.sources.order.slice() : [];
+  const tierSet = new Set(ids);
+  const firstPos = current.findIndex((id) => tierSet.has(id));
+  const rest = current.filter((id) => !tierSet.has(id));
+  const insertAt = firstPos < 0 ? rest.length : Math.min(firstPos, rest.length);
+  const next = rest.slice(0, insertAt).concat(ids, rest.slice(insertAt));
+  saveSettings("sources", { order: next });
+  state.browseStale = true;
+  renderManage();
+}
+
+function renderSourceRow(row, tierList = []) {
   const item = el("div", "source-row");
   const left = el("div", "source-main");
   const title = el("div", "source-title");
@@ -2177,6 +2344,32 @@ function renderSourceRow(row) {
   item.append(left);
 
   const actions = el("div", "source-actions");
+  if (tierList.length > 1) {
+    const pos = tierList.findIndex((item) => item.id === row.id);
+    const up = el("button", "ghost", "↑");
+    up.title = "上移";
+    up.disabled = pos <= 0;
+    up.onclick = () => reorderTierSources(row.id, tierList, -1);
+    const down = el("button", "ghost", "↓");
+    down.title = "下移";
+    down.disabled = pos < 0 || pos >= tierList.length - 1;
+    down.onclick = () => reorderTierSources(row.id, tierList, 1);
+    actions.append(up, down);
+  }
+  // 隐藏只影响浏览页的源芯片列表，源本身仍保持启用，随时可以再显示回来。
+  const hiddenSet = new Set(state.settings.sources.hidden || []);
+  const hideBtn = el("button", "ghost", hiddenSet.has(row.id) ? "显示" : "隐藏");
+  hideBtn.title = "隐藏后不在浏览页的源列表显示";
+  hideBtn.onclick = () => {
+    const next = new Set(state.settings.sources.hidden || []);
+    if (next.has(row.id)) next.delete(row.id);
+    else next.add(row.id);
+    saveSettings("sources", { hidden: Array.from(next) });
+    state.browseStale = true;
+    hideBtn.textContent = next.has(row.id) ? "显示" : "隐藏";
+    toast(next.has(row.id) ? "已在浏览页隐藏" : "已在浏览页显示");
+  };
+  actions.append(hideBtn);
   if (row.updateUrl) {
     const update = el("button", "ghost", "更新");
     update.onclick = async () => {
@@ -2190,6 +2383,7 @@ function renderSourceRow(row) {
             ? `已更新 ${next.name} · v${data.previous || "-"} → v${next.version || "-"}`
             : `已是最新版本 v${next.version || "-"}`,
         );
+        state.browseStale = true;
         renderManage();
       } catch (error) {
         toast(error.message);
@@ -2244,6 +2438,7 @@ function renderSourceRow(row) {
         method: "POST",
         body: JSON.stringify({ enabled: !row.enabled }),
       });
+      state.browseStale = true;
       renderManage();
     } catch (error) {
       toast(error.message);
@@ -2256,6 +2451,7 @@ function renderSourceRow(row) {
       if (!window.confirm(`删除源「${row.name}」？`)) return;
       try {
         await api(`/sources/${encodeURIComponent(row.id)}`, { method: "DELETE" });
+        state.browseStale = true;
         renderManage();
       } catch (error) {
         toast(error.message);
@@ -2274,6 +2470,7 @@ function openAddSource() {
   const close = el("button", "close", "×");
   close.onclick = () => overlay.remove();
   const done = () => {
+    state.browseStale = true;
     overlay.remove();
     renderManage();
   };

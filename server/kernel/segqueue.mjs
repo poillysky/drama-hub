@@ -56,16 +56,15 @@ function acquire() {
 export function fetchThroughCache(target, loader, { queue = true } = {}) {
   const existing = flights.get(target);
   if (existing) return existing;
+  // 预热不排队：没有空位直接放弃，不能让已在途的 flights 留下一个永远 resolved 的占位。
+  if (!queue && inFlight >= maxConcurrent) return Promise.resolve();
 
   const job = (async () => {
-    if (queue) {
-      await acquire();
-    } else if (inFlight < maxConcurrent) {
-      inFlight += 1;
-    } else {
-      return; // 无空位：本次不预热，让位给播放
-    }
+    if (queue) await acquire();
+    else inFlight += 1;
     try {
+      // 先让出一次微任务，确保 job 已登记进 flights；loader 同步抛错时也不会留下过期占位。
+      await Promise.resolve();
       if (segmentCache.get(target)) return; // 排队期间已被他人写入
       const result = await loader(target);
       if (!result || !result.buf || !result.buf.length) return;

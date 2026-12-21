@@ -468,11 +468,13 @@ async function navList() {
 }
 
 async function navFilter(code) {
-  if (state.navFilters[code]) return state.navFilters[code];
+  const cached = state.navFilters[code];
+  if (cached && cached.length) return cached;
   const out = await api("/drama/navFilter", { code: code }, true);
   const data = out && out.data ? out.data : out;
   const rows = rowsOf(data);
-  state.navFilters[code] = rows;
+  // 失败/空包不写缓存：下次请求重试，避免一次瞬时失败让该频道永久没有子 Tab。
+  if (rows.length) state.navFilters[code] = rows;
   return rows;
 }
 

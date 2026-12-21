@@ -1,0 +1,9 @@
+.git
+.github
+.DS_Store
+.screenshots
+duanju-refs
+data
+docs
+HANDOFF.md
+node_modules

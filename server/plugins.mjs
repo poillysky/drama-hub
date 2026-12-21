@@ -280,6 +280,16 @@ export class PluginRegistry {
     return this.list().find((row) => row.id === id) || null;
   }
 
+  /** 改插件 RELAY_KEY：留空则回退到插件内置默认 KEY。 */
+  async setKey(id, key) {
+    if (!this.items.has(id)) return null;
+    const next = String(key || "").trim();
+    if (next) this.state.keys[id] = next;
+    else delete this.state.keys[id];
+    await writeJson(this.stateFile, this.state);
+    return this.list().find((row) => row.id === id) || null;
+  }
+
   /** 命中 /plugin/<id>/... 时返回 { item, subPath }，否则 null。 */
   resolve(pathname) {
     if (!pathname.startsWith(PREFIX)) return null;

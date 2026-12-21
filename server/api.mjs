@@ -1,5 +1,5 @@
 import { handleStream } from "./stream.mjs";
-import { handleCover, isEncryptedCover } from "./cover.mjs";
+import { handleCover, isEncryptedCover, signCover } from "./cover.mjs";
 import { handleHongguoStream, resolveHongguoTier, resetHongguo } from "./hongguo.mjs";
 import { issueToken } from "./kernel/token.mjs";
 import { baseUrlOf } from "./kernel/playlist.mjs";
@@ -10,7 +10,7 @@ import { cacheStats, clearCache, configureCaches } from "./kernel/mediacache.mjs
 import { setConcurrency, queueState } from "./kernel/segqueue.mjs";
 
 const APP_NAME = "聚合短剧";
-const APP_VERSION = "0.1.0";
+const APP_VERSION = "1.0.0";
 const MAX_BODY = 2 * 1024 * 1024;
 const PRIVATE_CODE = String(process.env.PRIVATE_ACCESS_CODE || "");
 
@@ -77,7 +77,7 @@ export function createApi({ registry, plugins }) {
         if (!/^[\w.\-]+$/.test(id)) throw fail("BAD_INPUT", "插件名只能用字母、数字、下划线、点、横线");
         return sendJson(res, 200, { plugin: await plugins.install(id, code, name) });
       }
-      const pluginAction = /^\/plugins\/([\w.\-]+)\/(enable|reload)$/.exec(route);
+      const pluginAction = /^\/plugins\/([\w.\-]+)\/(enable|reload|key)$/.exec(route);
       if (pluginAction && req.method === "POST") {
         const id = pluginAction[1];
         if (pluginAction[2] === "reload") {
@@ -86,6 +86,11 @@ export function createApi({ registry, plugins }) {
           return sendJson(res, 200, { plugin: row });
         }
         const body = await readBody(req);
+        if (pluginAction[2] === "key") {
+          const row = await plugins.setKey(id, body.key);
+          if (!row) throw fail("NOT_FOUND", "插件不存在: " + id);
+          return sendJson(res, 200, { plugin: row });
+        }
         const row = await plugins.setEnabled(id, body.enabled !== false);
         if (!row) throw fail("NOT_FOUND", "插件不存在: " + id);
         return sendJson(res, 200, { plugin: row });
@@ -133,12 +138,14 @@ export function createApi({ registry, plugins }) {
 
       if (route === "/home") {
         const tier = url.searchParams.get("tier") || "serious";
-        guardPrivate(req, tier);
         const single = url.searchParams.get("source");
         if (single) {
+          // 单源首页按源自身 tier 校验，不能信任 query 里的 tier（可被伪造成 serious 绕过访问码）。
+          guardPrivate(req, sourceTier(registry, single));
           const home = await registry.call(single, "home", [{}]);
           return sendJson(res, 200, { sources: [{ source: sourceOf(registry, single), home: normalizeHome(home) }] });
         }
+        guardPrivate(req, tier);
         const rows = registry.list({ tier, includeDisabled: false });
         const settled = await Promise.allSettled(
           rows.map(async (row) => ({ source: row, home: normalizeHome(await registry.call(row.id, "home", [{}])) })),
@@ -169,7 +176,9 @@ export function createApi({ registry, plugins }) {
         const page = Number(url.searchParams.get("page")) || 1;
         // source=all（或缺省）= 聚合搜索：一次并行问所有启用的源，结果按源分组。
         if (!source || source === "all") {
-          return sendJson(res, 200, await searchAll(req, registry, word, page, url.searchParams.get("tier") || "serious"));
+          const tier = url.searchParams.get("tier") || "serious";
+          guardPrivate(req, tier);
+          return sendJson(res, 200, await searchAll(req, registry, word, page, tier));
         }
         guardPrivate(req, sourceTier(registry, source));
         const data = await registry.call(source, "search", [word, false, page]);
@@ -339,9 +348,11 @@ function normalizeItem(source, item, req) {
 }
 
 // 黄果 AI 的封面是 AES 加密图，交给后端 /api/cover 解密后再给前端。
+// 配置私密访问码时附带封面签名，/api/cover 校验通过才解密。
 function coverUrl(req, pic) {
   if (!pic || !isEncryptedCover(pic)) return pic;
-  return `${baseUrlOf(req)}/api/cover?u=${encodeURIComponent(pic)}`;
+  const sig = signCover(pic);
+  return `${baseUrlOf(req)}/api/cover?u=${encodeURIComponent(pic)}` + (sig ? `&k=${sig}` : "");
 }
 
 function normalizePage(source, data, req) {
@@ -413,14 +424,15 @@ async function buildPlay(req, registry, source, data, plugins, tier) {
     const wanted = String(tier || "").trim();
     const target = new URL(baseUrlOf(req) + String(data.url || ""));
     if (wanted) target.searchParams.set("tier", wanted);
-    const actual = wanted || (await resolveHongguoTier(plugins, data.vid, "").catch(() => ""));
+    // 手动切档也要按实际可用档位回传 quality：请求 720p 但源没有该档时会退回可用最高档。
+    const actual = await resolveHongguoTier(plugins, data.vid, wanted).catch(() => wanted);
     return {
       url: target.toString(),
       directUrl: "",
       source,
       noDirect: true,
       quality: actual,
-      degraded: Boolean(data.degraded),
+      degraded: Boolean(data.degraded || (wanted && actual && actual !== wanted)),
     };
   }
   const direct = String((data && data.url) || "");

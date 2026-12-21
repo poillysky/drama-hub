@@ -1,0 +1,64 @@
+name: Publish Docker image
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Image version tag"
+        required: true
+        default: "1.0.0"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="${{ inputs.version }}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Building poillysky/drama-hub:${VERSION}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        env:
+          DOCKERHUB_SECRET: ${{ secrets.DOCKERHUB }}
+        run: |
+          set -euo pipefail
+          raw="$(printf '%s' "$DOCKERHUB_SECRET" | tr -d '\r\n')"
+          if [ -z "$raw" ]; then
+            echo "Repository secret DOCKERHUB is missing or empty"
+            exit 1
+          fi
+          if [[ "$raw" == *:* ]]; then
+            username="${raw%%:*}"
+            password="${raw#*:}"
+          else
+            username="poillysky"
+            password="$raw"
+          fi
+          echo "$password" | docker login -u "$username" --password-stdin
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            poillysky/drama-hub:${{ steps.version.outputs.version }}
+            poillysky/drama-hub:latest
