@@ -2,9 +2,10 @@ name: drama-hub
 
 services:
   drama-hub:
-    image: poillysky/drama-hub:1.0.0
+    image: poillysky/drama-hub:latest
     container_name: drama-hub
     restart: always
+    pull_policy: always
     ports:
       - "8787:8787"
     environment:
