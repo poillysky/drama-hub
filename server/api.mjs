@@ -1,7 +1,7 @@
 import { handleStream } from "./stream.mjs";
 import { handleCover, isEncryptedCover, signCover } from "./cover.mjs";
 import { handleHongguoStream, resolveHongguoTier, resetHongguo } from "./hongguo.mjs";
-import { searchHongguo, detailHongguo } from "./hongguo-sdk.mjs";
+import { searchHongguo, detailHongguo, homeHongguo, categoryHongguo } from "./hongguo-sdk.mjs";
 import { issueToken } from "./kernel/token.mjs";
 import { baseUrlOf } from "./kernel/playlist.mjs";
 import { fetchSourceCode } from "./sources.mjs";
@@ -107,7 +107,7 @@ export function createApi({ registry, plugins }) {
 
       // 红果加密流：宿主侧解密后按 Range 回吐（源沙箱访问不到本机，只能宿主做）。
       if (route === "/hg/stream") {
-        return await handleHongguoStream(req, res, url, { plugins, proxy: registry.proxyUrlFor("hongguo") });
+        return await handleHongguoStream(req, res, url, { proxy: registry.proxyUrlFor("hongguo") });
       }
       // 手动重置某集的降级状态：清 worker 缓存与已解密的明文，下次重新从最高档试起。
       if (route === "/hg/reset" && req.method === "POST") {
@@ -143,13 +143,13 @@ export function createApi({ registry, plugins }) {
         if (single) {
           // 单源首页按源自身 tier 校验，不能信任 query 里的 tier（可被伪造成 serious 绕过访问码）。
           guardPrivate(req, sourceTier(registry, single));
-          const home = await registry.call(single, "home", [{}]);
+          const home = await homeSource(registry, single);
           return sendJson(res, 200, { sources: [{ source: sourceOf(registry, single), home: normalizeHome(home) }] });
         }
         guardPrivate(req, tier);
         const rows = registry.list({ tier, includeDisabled: false });
         const settled = await Promise.allSettled(
-          rows.map(async (row) => ({ source: row, home: normalizeHome(await registry.call(row.id, "home", [{}])) })),
+          rows.map(async (row) => ({ source: row, home: normalizeHome(await homeSource(registry, row.id)) })),
         );
         const sources = [];
         const errors = [];
@@ -167,7 +167,7 @@ export function createApi({ registry, plugins }) {
         const page = Number(url.searchParams.get("page")) || 1;
         guardPrivate(req, sourceTier(registry, source));
         const filter = parseFilter(url.searchParams);
-        const data = await registry.call(source, "category", [tid, page, filter, {}]);
+        const data = await categorySource(registry, source, tid, page, filter);
         return sendJson(res, 200, normalizePage(source, data, req));
       }
 
@@ -199,7 +199,7 @@ export function createApi({ registry, plugins }) {
         const id = requireParam(url, "id");
         guardPrivate(req, sourceTier(registry, source));
         const data = await registry.call(source, "play", [flag, id, []], 30000);
-        return sendJson(res, 200, await buildPlay(req, registry, source, data, plugins, url.searchParams.get("tier")));
+        return sendJson(res, 200, await buildPlay(req, registry, source, data, url.searchParams.get("tier")));
       }
 
       throw fail("NOT_FOUND", "接口不存在: " + url.pathname);
@@ -237,6 +237,29 @@ async function detailSource(registry, source, id) {
     }
   }
   return await registry.call(source, "detail", [id]);
+}
+
+async function homeSource(registry, source) {
+  if (source === "hongguo") {
+    try {
+      return await homeHongguo();
+    } catch {
+      /* SDK 不可用时回落官网 SSR */
+    }
+  }
+  return await registry.call(source, "home", [{}]);
+}
+
+async function categorySource(registry, source, tid, page, filter) {
+  if (source === "hongguo") {
+    try {
+      const data = await categoryHongguo(tid, page, filter);
+      if (data) return data;
+    } catch {
+      /* SDK 不可用时回落官网 SSR */
+    }
+  }
+  return await registry.call(source, "category", [tid, page, filter, {}]);
 }
 
 /* ---------------- 归一化 ---------------- */
@@ -446,15 +469,43 @@ function parseRoutes(rawFrom, rawUrl) {
   return routes;
 }
 
-async function buildPlay(req, registry, source, data, plugins, tier) {
-  // 本地流：源只回 vid，宿主自己做解密并把地址指向 /api/hg/stream。
+async function buildPlay(req, registry, source, data, tier) {
+  // 本地流：源只回 vid，宿主优先走原生 App 取流 + CENC 解密，失败才回落官网 360P。
   if (data && data.local === true) {
     // 手动切档：tier 由前端透传，拼进本地流地址；不传则自动（高码率优先逐档降级）。
     const wanted = String(tier || "").trim();
     const target = new URL(baseUrlOf(req) + String(data.url || ""));
     if (wanted) target.searchParams.set("tier", wanted);
-    // 手动切档也要按实际可用档位回传 quality：请求 720p 但源没有该档时会退回可用最高档。
-    const actual = await resolveHongguoTier(plugins, data.vid, wanted).catch(() => wanted);
+    const proxy = registry.proxyUrlFor(source);
+    let actual = "";
+    try {
+      // 手动切档也要按实际可用档位回传 quality：请求 720p 但源没有该档时会退回可用最高档。
+      actual = await resolveHongguoTier(data.vid, wanted, proxy);
+    } catch (error) {
+      const fallback = String(data.fallbackUrl || "");
+      if (!fallback) throw error;
+      const header = data.header || {};
+      const referer = header.Referer || header.referer || "";
+      const userAgent = header["User-Agent"] || header["user-agent"] || "";
+      const token = issueToken({
+        source,
+        url: fallback,
+        referer,
+        cookie: "",
+        userAgent,
+        cdnHeaders: {},
+        proxy,
+        hosts: [new URL(fallback).hostname],
+      });
+      return {
+        url: `${baseUrlOf(req)}/api/stream?t=${token}&u=${encodeURIComponent(fallback)}`,
+        directUrl: fallback,
+        source,
+        noDirect: false,
+        quality: "360p",
+        degraded: true,
+      };
+    }
     return {
       url: target.toString(),
       directUrl: "",

@@ -40,7 +40,8 @@ PORT=8795 OUTBOUND_PROXY=http://127.0.0.1:7897 node server/index.mjs
 [drama-hub] 聚合短剧已启动 http://0.0.0.0:8795
 ```
 
-> 六个历史内置源（黄果AI / 剧果 / 牛牛 / 七猫 / 西饭 / 星芽）已移到 `data/sources-archive/`。
+> 六个历史内置源（黄果AI / 剧果 / 牛牛 / 七猫 / 西饭 / 星芽）已移到 `data/sources-archive/`；
+> 百度（`baidu`）也已按用户要求归档到同目录。
 > 注册表只扫 `server/builtin/` 与 `data/sources/`，归档目录不参与加载；需要恢复时把文件移回
 > `server/builtin/` 重启即可。策略调整为「源在精不在多」，默认不预置源。
 
@@ -206,7 +207,6 @@ GET /api/category?source=qimao&tid=0&page=1&f_tag_id@0=1273&f_tag_id@1=...
 | **野果** | `hot` 热播榜 / `new` 最新榜（`exploreList` `recommend=1/2` 语义映射） | `setting` / `background` / `time` 3 组 | `/api/search/result` |
 | **河马** | `rank:reco/new/pick` 短剧推荐/最新/精选（首页固定条数，不翻页） | `tid` 125 个题材（`typeThreeIds` 合并为 `a-b`） | `POST /seo/video/6007` `{sourceType:1,keyword,index}` |
 | **围观** | `rank:1..5` 热播/飙升/新剧/好剧/好看（`rank/index`） | `tab` 3 频道（推荐/短剧库/互动，`home/tab`） | `POST home/searchV2` `{keyword,pageNo,pageSize}` |
-| **百度** | `rank:hot/new/like/mustsee` 热播/新剧/点赞/必看（`playlet/hotlist` 分页有效） | 无（推荐位 `pageList` 固定少量） | 本地聚合匹配（TALOS bigCard 命中率低，已退化） |
 
 实测口径（2026-11，重启后复测）：
 
@@ -222,10 +222,8 @@ huangguoai class=[new 最新] filters.cate_id 4 项
 hema    class=30 个题材（typeThreeList 前 30）rankings=[rank:reco/new/pick] filters.tid 125 项
         tid=1129(都市) → 450 页；rank:reco → 24 条；rank:new → 17 条；
         search「逆袭」→ totalSize 1014，每页 10 条
-baidu   class=[recommend 推荐] rankings=[rank:hot/new/like/mustsee]
-        rank:hot → 10 条 hasMore；rank:new&page=2 → 10 条；recommend → 3 条
-        detail《岁月如金1983》→ 70 集；ep1/ep70 → 1080p 直链 206+video/mp4
-search  8 源关键词「逆袭」全部有结果（含河马、百度本地匹配）
+weiguan rankings=[rank:1..5]；rank:1..5 各 30 条（会话签名后实测通过）
+search  7 源关键词「逆袭」全部有结果（含河马）
 ```
 
 河马源（`data/sources/hema.js` v2.0.0）说明：
@@ -465,7 +463,7 @@ sources   order[] / hidden[]
 #### 围观 `weiguan`
 
 - 小米系（成都分享信息传播有限公司），包名 `com.fenxiang.storyline`；API `https://api.drama.9ddm.com/drama/`，播放 CDN `https://tv-video.cdn.drama.9ddm.com`。
-- 逆向自正式 APK（Retrofit 注解 + 拦截器链）。**请求要点：所有请求 query 必须带 `deviceId` + `os_type=2` + `clientInfo=<deviceId>`**，否则服务端返回 403 / `code 1002 oaid不能为空`。UA 用 `okhttp/4.12.0` 即可，无需签名/加密（H5 同源接口免 App 的 EC 签名与小米 EncryptInterceptorV2）。
+- 逆向自正式 APK（Retrofit 注解 + 拦截器链）。**请求要点：所有请求 query 必须带 `deviceId` + `os_type=2` + `clientInfo=<deviceId>`**，否则服务端返回 403 / `code 1002 oaid不能为空`。UA 用 `okhttp/4.12.0` 即可，普通 H5 接口免签名；但 `rank/list` 仍需会话签名（v1.1.0）：`POST session/create` 经 RSA 加密客户端 ECDH 公钥协商会话，之后按参数排序拼 `key+value` + timestamp + nonce 做 HMAC-SHA256，带 `X-Session-Id/X-Sign/X-Timestamp/X-Nonce`。榜单 `rank:1..5` 已恢复，各返回 30 条。
 - 三能力：
   - `class`：`recommend` 推荐 / `drama_library` 短剧库 / `homepage_interaction` 互动（`home/tab` 的 tab 值）。
   - `filters.tab` 同上；`rankings`：`rank:1..5` = 热播/飙升/新剧/好剧/好看（`rank/index`）。
@@ -478,24 +476,10 @@ sources   order[] / hidden[]
 - CDN 直链**无 Referer 依赖**，`Range` 请求实测 `206 + video/mp4`（`ftypisom`），末集亦可用。
 - 端到端验证：`/api/home`、`/api/category?tid=recommend`、`/api/category?tid=rank:1`、`/api/search?wd=重生`、`/api/detail`（94 集）、`/api/play`（ep1/ep50/ep94）、`/api/stream`（206+ftypisom）均通过。
 
-#### 百度 `baidu`
+#### 百度 `baidu`（已下架）
 
-- 好看免费短剧（`com.baidu.hkvideo` v7.93.0.18），百度系；API `https://sv.baidu.com/haokan/`，新接口 `https://sv.baidu.com/appui/`。注意：HANDOFF 里的「好看」是**另一个**站点，与百度不同。
-- **请求要点：业务参数必须放 POST 表单，且 query 带完整公共参数**（`log/cuid/os/osbranch/ua/appv/version/apiv/network/oaid/young_mode/score/network5g/cp_isbg/is_playlet=1/from`），UA `okhttp/4.12.0`。早期当 GET 请求全部空壳，根因是方法不对。
-- 三能力：
-  - `class`：`browse` 题材（本地 tags 筛选）+ `recommend` 推荐（`playlet/pageList`，固定推荐位）。
-  - `rankings`：`rank:hot/new/like/mustsee` = 热播/新剧/点赞/必看（`playlet/hotlist`，pn 翻页有效）。
-  - `filters`：题材（聚合四榜+推荐池的真实 tags 词表，本地过滤）、状态（完结/连载）、集数（区间）。
-- **分类筛选边界（v1.1.x 定论）**：百度 App 开放接口（`pageList`/`hotlist`/`playletShelfFeed`）**均不支持服务端题材/情节/角色筛选**。实测 `tag`/`tag_id`/`tag_name`/`pn`/`index` 传任何值都返回同一随机批或固定批。App「找短剧」页的四组分类（男频女频/题材/情节/角色）由远端 talos bundle `box.snplugin.shortDrama` 服务端下发渲染，接口未硬编码在原生 dex，纯静态 curl 取不到，需抓实机流量。故 baidu.js 用真实 tags 词表做**本地**筛选（已验证 f_tag/f_status/f_episodes 准确）。
-- **简介**：`getPlayletInfo`/`commonlist` **无简介字段**，简介唯一来源是列表项（`pageList`/`hotlist`/`playletShelfFeed`）的 `description`。`detail()` 的 `vod_content` 按 playlet_id 逐层回查：四榜多页 → pageList 的 index 1..12 多页 → shelfFeed 固定 9 条（各有 description），命中即取。实测热播榜 7/7 全覆盖。
-- 详情 + 全集取流：
-  - `POST ui-video/getPlayletInfo` `{playlet_id}` → `playlet_video_num` 总集数。
-  - `GET appui/api?cmd=video/commonlist&id=<playlet_id>&vid=<游标>&direction=0&type=playlet&from=episode_recommend&pn=1&rn=10&ctime=0` → 每集 `content.vid`/`clarityUrl[]`。
-  - **拉全剧**：`vid` 空串起步（第 1..11 集），每页取最后 `content.vid` 当游标循环到 `has_more=0`。
-  - **单集**：`vid=<目标vid>&direction=3` 只回目标集（`direction=2` 邻近窗口兜底）。
-  - 播放取 `clarityUrl` 的 `1080p`→`720p`→`540p`，退 `video_src`；CDN `vdN.bdstatic.com` 无 Referer 依赖，`Range` 实测 206 + `video/mp4`。
-- 搜索：百度真正搜索主结果 `search/bigCard` 走 **BDTLS 加密通道**（`com.baidu.swan.bdtls` native `libbdtls.so`：TLS1.3 变体，DHE+RSA 签名+AES-GCM+HKDF，`AES.encrypt/decrypt` 均为 native 方法），普通请求恒返回 `{"status":0,"data":[]}`，纯 curl 走不通；`ui-search/search/baidu_tab_card` 普通 POST 可通但只出 `author_card`，`playlet_card`/`bigcard` 恒空。**真搜索走第三方明文接口**（v1.1.4）：`https://xiaoqi.icofun.cn/API/baidu_duanju.php?name=<关键词>&page=<n>` → `{code:200,data:[{id,title,totalChapterNum,cover}]}`（id 即 playlet_id，page 分页有效，每页约20条），搜出的 id 走本文件官方 `commonlist` 出 1080p 全集直链，实测《错命逆袭》全链路通。第三方失败时回退「大剧池本地匹配」（剧池=四榜多页+pageList index1..10+shelfFeed 300+部，剧名包含 或 题材 tags 命中，按命中度排序）。注：第三方仅用于搜索层，详情/播放仍走官方接口自给，不依赖其稳定性。
-- 端到端验证：`/api/home`、`/api/category?tid=rank:hot`、`rank:new&page=2`、`recommend`、`/api/detail`（70 集）、《岁月如金1983》ep1/ep70 均得 1080p 直链，`/api/stream` 206 + video/mp4。完整协议见 `docs/baidu-app-protocol.md`。
+- 用户明确不再需要百度平台，源已移至 `data/sources-archive/baidu.js`，配置与前端入口已清理。
+- 历史协议复盘保留在 `docs/baidu-app-protocol.md`，仅作参考，不再加载。
 
 ### 6.2 私密侧
 
@@ -554,19 +538,22 @@ sources   order[] / hidden[]
 - **正经影视模块 v1.1.38**（12 个平台）：河马、七猫、星芽、围观、百度、薏米、山海、好看、西饭、星星、五一、喜福；再加红果（共 13 个源 / 13 个榜单）。
 - **NSFW 成人模块 v1.1.38**（7 个）：禁果、狂飙、麻豆、野果、黄剧、黄果、五一。
 
-对照现状：
+对照现状（完整平台清单、别名去重与接入顺序见 `docs/platforms.md`）：
 
 | 站点 | 状态 |
 | --- | --- |
-| 红果 | 已接入并启用（`data/sources/hongguo.js`） |
-| 七猫 / 星芽 / 西饭 / 牛牛 / 剧果 / 黄果AI | 历史源，已归档到 `data/sources-archive/` |
+| 红果 | 已接入并启用（`data/sources/hongguo.js` v1.3.0，原生 App 搜索/分集/首页/分类/榜单 + 原生 1080P 取流解密，官网 360P 仅兜底） |
 | 河马 | 已接入（`data/sources/hema.js` v2.0.0，App 协议全集） |
-| 围观 | 已接入（`data/sources/weiguan.js` v1.0.0，App/H5 接口全集，AES 解密直链） |
-| 百度 | 已接入（`data/sources/baidu.js` v1.0.0，App 协议，四榜/推荐/全集游标翻页，1080p 直链） |
-| 薏米、山海、好看、星星、五一、喜福 | 正经侧待新增 |
-| 禁果、狂飙、麻豆、野果 | 私密侧待新增 |
+| 围观 | 已接入（`data/sources/weiguan.js` v1.1.0，App/H5 接口全集，榜单会话签名，AES 解密直链） |
+| 百度 | 用户确认不再需要，已下架归档到 `data/sources-archive/baidu.js` |
+| 七猫 / 星芽 / 西饭 / 牛牛 | 已从归档恢复并实测通过（`data/sources/{qimao,xingya,xifan,niuniu}.js`；星芽改为随机设备号自动注册，避免共享设备被禁用） |
+| 黄豆 / 黄果 AI / 黄果旧版 / 野果 | 已接入私密区（全部 App / 官方接口实现，播放走宿主代理，不依赖网页抓取） |
+| 剧果 / 禁果 / 禁果短剧 | 已去重下线到 `data/sources-archive/`：剧果与黄果系同源、禁果短剧与黄豆同平台、禁果旧接口正片基本需会员且点播易报错 |
+| 帝果 | Veyra 参考为 HTML 苹果 CMS 站且直连超时，未接入（按「不要 Web 降级」暂缓） |
+| 薏米、山海、好看、星星、五一、喜福 | 正经侧待新增（暂无可用 App 源） |
+| 狂飙、麻豆、黄剧 | 私密侧待新增（暂无可用 App 源） |
 
-待确认：`五一` 在正经与成人两个模块都出现，需确认是同一站点还是同名不同站。
+待确认：`五一` 在正经与成人两个模块都出现，需确认是同一站点还是同名不同站；当前启用私密源为黄豆、黄果 AI、黄果旧版、野果，完整去重依据见 `docs/platforms.md`。
 
 ## 7. 本轮关键修改文件
 

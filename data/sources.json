@@ -1,9 +1,19 @@
 {
   "disabled": [],
   "urls": {
-    "hongguo": "https://raw.githubusercontent.com/poillysky/poillypulgins/main/drama-hub/hongguo.js"
+    "hongguo": "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/hongguo.js"
   },
   "proxy": {
-    "hongguo": false
+    "hema": false,
+    "hongguo": false,
+    "huangdou": false,
+    "huangguo-legacy": false,
+    "huangguoai": false,
+    "niuniu": false,
+    "qimao": false,
+    "weiguan": false,
+    "xifan": false,
+    "xingya": false,
+    "yeguo": false
   }
 }

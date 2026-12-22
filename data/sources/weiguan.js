@@ -18,17 +18,17 @@
 const meta = {
   id: "weiguan",
   name: "围观",
-  version: "1.0.1",
+  version: "1.1.0",
   tier: "serious",
   content: "短剧",
   noDirect: false,
   proxy: "",
-  description: "短剧榜单 · 分类与搜索",
+  description: "App 接口 · 短剧 · 榜单/分类/搜索",
   author: "drama-hub",
   type: "video",
   icon: "",
   features: ["search", "categories"],
-  updateUrl: ""
+  updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/weiguan.js"
 };
 
 const API = "https://api.drama.9ddm.com/drama/";
@@ -37,7 +37,19 @@ const UA = "okhttp/4.12.0";
 
 const TTL = 10 * 60 * 1000;
 const PAGE_SIZE = 10;
+const RANK_PAGE_SIZE = 30;
 const cache = new Map();
+
+// 榜单接口 rank/list 需要会话签名：POST session/create 协商 ECDH(RSA 加密客户端公钥)，
+// 之后每个请求按参数排序 + timestamp + nonce 做 HMAC-SHA256，并在请求头带 X-Session-Id 等。
+const SESSION_TTL = 5 * 60 * 1000;
+const RSA_N_HEX = "af3810706f2a13c8b322720ac759626b6426c75b73cec740078f683ed6abd835e0f0c1cefea0bcbf2c76e894200474c4636152d456c039dfb2669a34aaad8216ac44e55aac8f6caaffa8a8b83c6798cb85a1a8999327b2a1b7979fc9c2572a8c9f3b52a2d176e3c9441e0689874ab61076483f11c1a75b825c4a0b7bba934ece1e529243ecad33e3dd92373423b0d76864e94290a7eeb117f78973f5b67d323fc8f77e42ddf218c8d99794037dff320c88e2a0dca548a5fb8ab6694c5c65611cc66d7a492f40e435a6a7a5e8722a911e29020c1685e39ce97c3cf7af2d7fea4ee7b581d132add8996c6c2286add07c56d12f3d2402584ae05c0a8348eee22447";
+const RSA_E = 65537n;
+const RSA_N = BigInt("0x" + RSA_N_HEX);
+const SIGN_DEVICE_NAME = "2201123C";
+let sessionInfo = null;
+let sessionAt = 0;
+let sessionTask = null;
 
 const text = (v) => (v === null || v === undefined ? "" : String(v));
 const number = (v) => {
@@ -59,6 +71,242 @@ function base64ToBytes(value) {
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   return bytes;
+}
+
+function bytesToHex(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    const h = bytes[i].toString(16);
+    out += h.length < 2 ? "0" + h : h;
+  }
+  return out;
+}
+
+function bytesToBase64(bytes) {
+  let raw = "";
+  for (let i = 0; i < bytes.length; i++) raw += String.fromCharCode(bytes[i]);
+  return btoa(raw);
+}
+
+function utf8Bytes(value) {
+  return new TextEncoder().encode(String(value));
+}
+
+function queryString(params) {
+  return Object.keys(params || {})
+    .map((key) => encodeURIComponent(key) + "=" + encodeURIComponent(text(params[key])))
+    .join("&");
+}
+
+function randomBytes(size) {
+  const out = new Uint8Array(size);
+  crypto.getRandomValues(out);
+  return out;
+}
+
+function localBytes(value) {
+  const view = value instanceof Uint8Array ? value : new Uint8Array(value);
+  const bytes = new Uint8Array(view.byteLength);
+  bytes.set(view);
+  return bytes;
+}
+
+function modPow(base, exp, mod) {
+  let result = 1n;
+  let b = base % mod;
+  let e = exp;
+  while (e > 0n) {
+    if (e & 1n) result = (result * b) % mod;
+    e >>= 1n;
+    b = (b * b) % mod;
+  }
+  return result;
+}
+
+// RSA/ECB/PKCS1Padding 加密（公钥固定为 App 内置的非 staging 公钥）
+function rsaEncrypt(text) {
+  const msg = utf8Bytes(text);
+  const k = 256;
+  const psLen = k - 3 - msg.length;
+  if (psLen < 8) throw new Error("RSA 明文过长");
+  const em = new Uint8Array(k);
+  em[0] = 0;
+  em[1] = 2;
+  let pos = 2;
+  let filled = 0;
+  while (filled < psLen) {
+    const chunk = randomBytes(psLen - filled + 8);
+    for (let i = 0; i < chunk.length && filled < psLen; i++) {
+      if (chunk[i] !== 0) {
+        em[pos++] = chunk[i];
+        filled++;
+      }
+    }
+  }
+  em[pos++] = 0;
+  for (let i = 0; i < msg.length; i++) em[pos++] = msg[i];
+  let m = 0n;
+  for (let i = 0; i < em.length; i++) m = (m << 8n) | BigInt(em[i]);
+  let c = modPow(m, RSA_E, RSA_N);
+  const out = new Uint8Array(k);
+  for (let i = k - 1; i >= 0; i--) {
+    out[i] = Number(c & 255n);
+    c >>= 8n;
+  }
+  return bytesToBase64(out);
+}
+
+// App 的 CommonParams：参与签名，同时服务端也要求这些字段齐全
+function signedCommon() {
+  return {
+    version_code: "3120",
+    version_name: "3.1.2",
+    device_name: SIGN_DEVICE_NAME,
+    device_type: "phone",
+    is_first_day: "false",
+    is_first_24h: "false",
+    app_launch_way: "icon",
+    default_homepage: "recommend",
+    device_owning_firm: "Xiaomi",
+    font_scale: "default",
+    os_type: "1",
+    clientInfo: DEVICE_ID,
+    channel: "xiaomi",
+    screen_width: "1080",
+    screen_height: "2400",
+    density: "3.0",
+    is_home: "false",
+    s1: "unknow",
+    av: "v1",
+    is_personalized: "true",
+    deviceId: DEVICE_ID
+  };
+}
+
+async function createSession() {
+  const pair = await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveBits"],
+  );
+  const pubDer = localBytes(await crypto.subtle.exportKey("spki", pair.publicKey));
+  const pubB64 = bytesToBase64(pubDer);
+  const encrypted = rsaEncrypt(pubB64);
+  const nonce = bytesToHex(randomBytes(16));
+  const timestamp = String(Date.now());
+  const params = Object.assign(signedCommon(), {
+    encryptedClientPublicKey: encrypted,
+    nonce: nonce,
+    timestamp: timestamp,
+    deviceId: DEVICE_ID,
+    deviceName: SIGN_DEVICE_NAME,
+    osType: "1"
+  });
+  const url = API + "session/create?" + queryString(params);
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "User-Agent": UA, "Accept": "application/json" },
+    timeoutMs: 20000,
+    redirect: "follow"
+  });
+  if (!res.ok) throw new Error("围观 session 返回 HTTP " + res.status);
+  const json = JSON.parse(await res.text());
+  if (!json || json.code !== 200 || !json.data) {
+    throw new Error(text(json && json.msg) || "围观 session 创建失败");
+  }
+  const data = json.data;
+  if (!data.sessionId || !data.serverEphemeralPublicKey) {
+    throw new Error("围观 session 缺少会话信息");
+  }
+  const serverDer = base64ToBytes(text(data.serverEphemeralPublicKey));
+  const serverKey = await crypto.subtle.importKey(
+    "spki",
+    serverDer,
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    [],
+  );
+  const secret = localBytes(await crypto.subtle.deriveBits(
+    { name: "ECDH", public: serverKey },
+    pair.privateKey,
+    256,
+  ));
+  return {
+    id: text(data.sessionId),
+    key: utf8Bytes(bytesToBase64(secret))
+  };
+}
+
+async function getSession(force) {
+  if (!force && sessionInfo && Date.now() - sessionAt < SESSION_TTL) return sessionInfo;
+  if (sessionTask) return sessionTask;
+  sessionTask = createSession()
+    .then((session) => {
+      sessionInfo = session;
+      sessionAt = Date.now();
+      return session;
+    })
+    .finally(() => {
+      sessionTask = null;
+    });
+  return sessionTask;
+}
+
+async function hmacHex(keyBytes, textValue) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    keyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = localBytes(await crypto.subtle.sign("HMAC", key, utf8Bytes(textValue)));
+  return bytesToHex(sig);
+}
+
+// 带签名的 GET：rank/list 等受保护接口必须走这里。
+async function signedGet(path, extra) {
+  let session = await getSession(false);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const params = Object.assign(signedCommon(), extra || {});
+      const keys = Object.keys(params).sort();
+      let signText = "";
+      for (const key of keys) signText += key + text(params[key]);
+      const timestamp = String(Date.now());
+      const nonce = bytesToHex(randomBytes(16));
+      signText += timestamp + nonce;
+      const sign = await hmacHex(session.key, signText);
+      const url = API + path + "?" + queryString(params);
+      const res = await fetch(url, {
+        headers: {
+          "User-Agent": UA,
+          "Accept": "application/json",
+          "X-Session-Id": session.id,
+          "X-Sign": sign,
+          "X-Timestamp": timestamp,
+          "X-Nonce": nonce
+        },
+        timeoutMs: 20000,
+        redirect: "follow"
+      });
+      if (!res.ok) throw new Error("围观返回 HTTP " + res.status);
+      const json = JSON.parse(await res.text());
+      if (json && json.code === 200) return json;
+      if (attempt === 0) {
+        session = await getSession(true);
+        continue;
+      }
+      throw new Error(text(json && json.msg) || "围观签名接口失败 " + path);
+    } catch (error) {
+      if (attempt === 0) {
+        session = await getSession(true);
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error("围观签名接口失败 " + path);
 }
 
 // 所有请求统一补齐 deviceId/os_type/clientInfo
@@ -172,18 +420,25 @@ async function home(filter) {
 
 async function rankPage(rankType, page) {
   const current = Math.max(1, number(page) || 1);
-  const data = await memo("rank:" + rankType + ":" + current, TTL, async () => {
+  const type = text(rankType);
+  const data = await memo("rank:" + type + ":" + current, TTL, async () => {
     try {
-      const json = await apiGet("rank/list", "rankType=" + rankType + "&page=" + current + "&pageSize=" + PAGE_SIZE);
+      // rank/list 必须带会话签名；1~5 榜服务端固定返回前 30 条（page 无效），6 榜可按页翻。
+      const json = await signedGet("rank/list", {
+        rankType: type,
+        page: String(current),
+        pageSize: String(RANK_PAGE_SIZE)
+      });
       return Array.isArray(json.data) ? json.data : [];
     } catch (e) {
       return [];
     }
   });
+  const more = type === "6" && data.length >= RANK_PAGE_SIZE;
   return {
     page: current,
-    pagecount: data.length >= PAGE_SIZE ? current + 1 : current,
-    hasMore: data.length >= PAGE_SIZE,
+    pagecount: more ? current + 1 : current,
+    hasMore: more,
     list: data.map(toItem)
   };
 }
@@ -296,6 +551,9 @@ async function play(flag, id, flags) {
 
 function init(extend) {
   cache.clear();
+  sessionInfo = null;
+  sessionAt = 0;
+  sessionTask = null;
 }
 
 var spider = {

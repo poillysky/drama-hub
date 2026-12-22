@@ -108,6 +108,23 @@ function el(tag, cls, text) {
   return node;
 }
 
+const BRAND_LOGO_IDS = new Set([
+  "hongguo", "hema", "weiguan", "niuniu", "qimao", "xifan", "xingya",
+  "huangdou", "huangguoai", "huangguo-legacy", "yeguo",
+]);
+
+function brandLogo(id, cls) {
+  const key = String(id || "");
+  if (!BRAND_LOGO_IDS.has(key)) return null;
+  const img = el("img", cls || "brand-logo");
+  img.src = "/brand/drama/" + encodeURIComponent(key) + ".png";
+  img.alt = "";
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.onerror = () => img.remove();
+  return img;
+}
+
 const ICONS = {
   play: '<path d="M9 7.5v9l7.5-4.5z"/>',
   clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>',
@@ -508,7 +525,11 @@ function renderSearchGroups() {
   for (const group of state.searchGroups) {
     const sec = el("section", "shelf search-group");
     const head = el("div", "shelf-head");
-    head.append(el("h3", "shelf-title", group.name));
+    const title = el("h3", "shelf-title");
+    const logo = brandLogo(group.source, "brand-logo");
+    if (logo) title.append(logo);
+    title.append(el("span", "name", group.name));
+    head.append(title);
     head.append(el("span", "search-count", group.items.length + " 条"));
     sec.append(head);
     const grid = el("div", "grid");
@@ -626,7 +647,10 @@ function renderBrowse() {
 
   const sourceBar = el("div", "chips");
   for (const row of state.sources) {
-    const chip = el("button", "chip" + (row.id === state.activeSource ? " active" : ""), row.name);
+    const chip = el("button", "chip source-chip" + (row.id === state.activeSource ? " active" : ""));
+    const logo = brandLogo(row.id, "brand-logo");
+    if (logo) chip.append(logo);
+    chip.append(el("span", "name", row.name));
     chip.onclick = async () => {
       if (row.id === state.activeSource) return;
       state.activeSource = row.id;
@@ -2318,6 +2342,8 @@ function renderSourceRow(row, tierList = []) {
   const item = el("div", "source-row");
   const left = el("div", "source-main");
   const title = el("div", "source-title");
+  const logo = brandLogo(row.id, "brand-logo source-logo");
+  if (logo) title.append(logo);
   title.append(el("span", "name", row.name));
   title.append(el("span", "badge " + row.tier, row.tier === "private" ? "私密" : "正经"));
   if (row.builtin) title.append(el("span", "badge builtin", "内置"));
@@ -2344,68 +2370,18 @@ function renderSourceRow(row, tierList = []) {
   item.append(left);
 
   const actions = el("div", "source-actions");
-  if (tierList.length > 1) {
-    const pos = tierList.findIndex((item) => item.id === row.id);
-    const up = el("button", "ghost", "↑");
-    up.title = "上移";
-    up.disabled = pos <= 0;
-    up.onclick = () => reorderTierSources(row.id, tierList, -1);
-    const down = el("button", "ghost", "↓");
-    down.title = "下移";
-    down.disabled = pos < 0 || pos >= tierList.length - 1;
-    down.onclick = () => reorderTierSources(row.id, tierList, 1);
-    actions.append(up, down);
-  }
-  // 隐藏只影响浏览页的源芯片列表，源本身仍保持启用，随时可以再显示回来。
-  const hiddenSet = new Set(state.settings.sources.hidden || []);
-  const hideBtn = el("button", "ghost", hiddenSet.has(row.id) ? "显示" : "隐藏");
-  hideBtn.title = "隐藏后不在浏览页的源列表显示";
-  hideBtn.onclick = () => {
-    const next = new Set(state.settings.sources.hidden || []);
-    if (next.has(row.id)) next.delete(row.id);
-    else next.add(row.id);
-    saveSettings("sources", { hidden: Array.from(next) });
-    state.browseStale = true;
-    hideBtn.textContent = next.has(row.id) ? "显示" : "隐藏";
-    toast(next.has(row.id) ? "已在浏览页隐藏" : "已在浏览页显示");
-  };
-  actions.append(hideBtn);
-  if (row.updateUrl) {
-    const update = el("button", "ghost", "更新");
-    update.onclick = async () => {
-      update.disabled = true;
-      update.textContent = "更新中…";
-      try {
-        const data = await api(`/sources/${encodeURIComponent(row.id)}/update`, { method: "POST" });
-        const next = data.source || {};
-        toast(
-          data.updated
-            ? `已更新 ${next.name} · v${data.previous || "-"} → v${next.version || "-"}`
-            : `已是最新版本 v${next.version || "-"}`,
-        );
-        state.browseStale = true;
-        renderManage();
-      } catch (error) {
-        toast(error.message);
-        update.disabled = false;
-        update.textContent = "更新";
-      }
-    };
-    actions.append(update);
-  }
+
   // 源级代理开关：关闭后该源一律直连（红果解密下载也会同步改直连）。
-  const proxyBox = el("div", "source-switch");
   const proxySwitch = el("button", "switch" + (row.proxyEnabled ? " on" : ""));
   proxySwitch.type = "button";
   proxySwitch.setAttribute("role", "switch");
   proxySwitch.setAttribute("aria-checked", row.proxyEnabled ? "true" : "false");
   if (row.proxyEnabled && !row.proxy) proxySwitch.classList.add("dim");
-  proxyBox.title = row.proxyEnabled
+  proxySwitch.title = row.proxyEnabled
     ? row.proxy
       ? "走代理：" + row.proxy
       : "已开启，但未配置代理地址，实际仍为直连"
     : "直连（不走代理）";
-  proxyBox.append(proxySwitch, el("span", "source-switch-label", "代理"));
   proxySwitch.onclick = async () => {
     proxySwitch.disabled = true;
     try {
@@ -2419,6 +2395,34 @@ function renderSourceRow(row, tierList = []) {
       proxySwitch.disabled = false;
     }
   };
+
+  if (row.updateUrl) {
+    const update = el("button", "ghost accent", "更新");
+    update.onclick = async () => {
+      update.disabled = true;
+      update.textContent = "更新中…";
+      try {
+        const data = await api(`/sources/${encodeURIComponent(row.id)}/update`, { method: "POST" });
+        const next = data.source || {};
+        const versionChanged = data.previous !== next.version;
+        toast(
+          data.updated
+            ? versionChanged
+              ? `已更新 ${next.name} · v${data.previous || "-"} → v${next.version || "-"}`
+              : `已更新 ${next.name} · v${next.version || "-"}`
+            : `已是最新版本 v${next.version || "-"}`,
+        );
+        state.browseStale = true;
+        renderManage();
+      } catch (error) {
+        toast(error.message);
+        update.disabled = false;
+        update.textContent = "更新";
+      }
+    };
+    actions.append(update);
+  }
+
   const probe = el("button", "ghost", "测速");
   probe.onclick = async () => {
     probe.disabled = true;
@@ -2431,7 +2435,49 @@ function renderSourceRow(row, tierList = []) {
       probe.disabled = false;
     }
   };
-  const toggle = el("button", "ghost", row.enabled ? "停用" : "启用");
+  actions.append(probe);
+
+  // 其余操作收进「更多」下拉，主区域只保留更新 / 测速 / 更多三个入口。
+  const more = document.createElement("details");
+  more.className = "source-more";
+  const summary = document.createElement("summary");
+  summary.className = "ghost source-more-btn";
+  summary.textContent = "更多";
+  more.append(summary);
+  const menu = el("div", "source-menu");
+
+  if (tierList.length > 1) {
+    const pos = tierList.findIndex((item) => item.id === row.id);
+    const up = el("button", "source-menu-item", "↑ 上移");
+    up.disabled = pos <= 0;
+    up.onclick = () => reorderTierSources(row.id, tierList, -1);
+    const down = el("button", "source-menu-item", "↓ 下移");
+    down.disabled = pos < 0 || pos >= tierList.length - 1;
+    down.onclick = () => reorderTierSources(row.id, tierList, 1);
+    menu.append(up, down);
+    menu.append(el("div", "source-menu-sep"));
+  }
+
+  // 隐藏只影响浏览页的源芯片列表，源本身仍保持启用，随时可以再显示回来。
+  const hiddenSet = new Set(state.settings.sources.hidden || []);
+  const hideBtn = el("button", "source-menu-item", hiddenSet.has(row.id) ? "在浏览页显示" : "在浏览页隐藏");
+  hideBtn.onclick = () => {
+    const next = new Set(state.settings.sources.hidden || []);
+    if (next.has(row.id)) next.delete(row.id);
+    else next.add(row.id);
+    saveSettings("sources", { hidden: Array.from(next) });
+    state.browseStale = true;
+    toast(next.has(row.id) ? "已在浏览页隐藏" : "已在浏览页显示");
+    renderManage();
+  };
+  menu.append(hideBtn);
+
+  const proxyRow = el("div", "source-menu-row");
+  proxyRow.title = proxySwitch.title;
+  proxyRow.append(el("span", "source-menu-label", "走代理"), proxySwitch);
+  menu.append(proxyRow);
+
+  const toggle = el("button", "source-menu-item", row.enabled ? "停用源" : "启用源");
   toggle.onclick = async () => {
     try {
       await api(`/sources/${encodeURIComponent(row.id)}/enable`, {
@@ -2444,9 +2490,10 @@ function renderSourceRow(row, tierList = []) {
       toast(error.message);
     }
   };
-  actions.append(proxyBox, probe, toggle);
+  menu.append(toggle);
+
   if (!row.builtin) {
-    const del = el("button", "ghost danger", "删除");
+    const del = el("button", "source-menu-item danger", "删除源");
     del.onclick = async () => {
       if (!window.confirm(`删除源「${row.name}」？`)) return;
       try {
@@ -2457,8 +2504,11 @@ function renderSourceRow(row, tierList = []) {
         toast(error.message);
       }
     };
-    actions.append(del);
+    menu.append(del);
   }
+
+  more.append(menu);
+  actions.append(more);
   item.append(actions);
   return item;
 }
@@ -2603,6 +2653,12 @@ document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   if (!playerOverlay.classList.contains("hidden")) stopPlayer();
   else if (!detailOverlay.classList.contains("hidden")) hide(detailOverlay);
+});
+
+document.addEventListener("click", (event) => {
+  document.querySelectorAll("details.source-more[open]").forEach((menu) => {
+    if (!menu.contains(event.target)) menu.open = false;
+  });
 });
 
 /* ---------------- 启动 ---------------- */

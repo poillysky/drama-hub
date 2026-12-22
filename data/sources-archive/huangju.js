@@ -7,7 +7,7 @@
 const meta = {
   id: "huangju",
   name: "剧果",
-  version: "1.0.0",
+  version: "1.1.0",
   tier: "private",
   content: "短剧",
   noDirect: true,
@@ -16,7 +16,7 @@ const meta = {
   type: "video",
   icon: "",
   features: ["search", "categories"],
-  updateUrl: "https://raw.githubusercontent.com/poillysky/drama-aggregator/main/sources/builtin/huangju.js"
+  updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/huangju.js"
 };
 
 const API = "https://api.huangju.net";

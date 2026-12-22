@@ -203,7 +203,9 @@ export class SourceRegistry {
       // 否则一次重启就会让源白冷却 30 分钟。
       const message = String((error && error.message) || "");
       const lifecycle = error && error.code === "SOURCE_LOAD" && message.includes("已释放");
-      if (!lifecycle) this.book.fail(id, error);
+      // 业务型错误（无效 ID、分集需解锁、没有这一集）不是源故障，不应把整个源冷却。
+      const business = error && ["FORBIDDEN", "INVALID_ID", "MISSING_EPISODE", "NOT_FOUND"].includes(error.code);
+      if (!lifecycle && !business) this.book.fail(id, error);
       throw error;
     }
   }
@@ -250,6 +252,7 @@ export class SourceRegistry {
     if (!url) throw fail("BAD_INPUT", "该源没有更新地址");
 
     const before = item.meta.version;
+    const beforeCode = item.code;
     // 更新源文件也按该源自己的代理开关走，与列表/详情/播放保持一致。
     const fetched = await fetchSourceCode(url, { proxy: this.proxyUrlFor(id) });
     if (fetched.status < 200 || fetched.status >= 300) {
@@ -269,7 +272,7 @@ export class SourceRegistry {
     this.book.reset(id);
     await this.scan();
     const row = this.list().find((entry) => entry.id === id);
-    return { source: row, previous: before, updated: before !== meta.version };
+    return { source: row, previous: before, updated: beforeCode !== code || before !== meta.version };
   }
 
   async remove(id) {

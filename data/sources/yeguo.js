@@ -20,12 +20,12 @@ const meta = {
   content: "成人短剧",
   noDirect: false,
   proxy: "",
-  description: "成人短剧 · 主题筛选与搜索",
+  description: "Web 接口 · 成人短剧 · 主题筛选/搜索",
   author: "drama-hub",
   type: "video",
   icon: "",
   features: ["search", "categories"],
-  updateUrl: ""
+  updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/yeguo.js"
 };
 
 const API_LINES = [

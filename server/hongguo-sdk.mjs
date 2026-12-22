@@ -19,8 +19,26 @@ const SEARCH_MAX = 24;
 const PAGE_SIZE = 20;
 const EPISODE_PAGE_SIZE = 100;
 const EPISODE_MAX = 6000;
+const CATALOG_TTL = 5 * 60 * 1000;
+const CATALOG_MAX = 24;
+const PANEL_TTL = 10 * 60 * 1000;
+
+const GENRE_BY_ROUTE = {
+  "real-drama": "short_play",
+  "comic-drama": "comic_series",
+  "ai-drama": "ai_series",
+};
+const RANKS = [
+  { id: "rank:hot-drama", name: "热播总榜", query: { content: "all", board: "ranklist_hot_play_sc" } },
+  { id: "rank:hot-real-drama", name: "真人剧热播榜", query: { content: "human" } },
+  { id: "rank:hot-comic-drama", name: "漫剧热播榜", query: { content: "comic_series_rank" } },
+  { id: "rank:hot-ai-drama", name: "AI剧热播榜", query: { content: "ai_playlet" } },
+];
+const RANK_BY_ID = new Map(RANKS.map((row) => [row.id, row]));
 
 const searchStates = new Map();
+const catalogStates = new Map();
+const panelCache = new Map();
 let clientPromise = null;
 
 async function getClient() {
@@ -128,6 +146,133 @@ export async function searchHongguo(keyword, page = 1) {
     hasMore: Boolean(current && current.hasMore),
     list,
   };
+}
+
+function toCatalogVod(series) {
+  const raw = series || {};
+  const id = text(raw.id !== undefined ? raw.id : raw.series_id).trim();
+  if (!/^\d+$/.test(id)) return null;
+  const name = text(raw.title || raw.series_title).trim();
+  if (!name) return null;
+  const count = Number(raw.episode_count || raw.episode_cnt) || 0;
+  const tag = text(raw.tag).trim();
+  const remarks = [];
+  if (tag) remarks.push(tag);
+  if (count > 0) remarks.push("全" + count + "集");
+  return {
+    vod_id: id,
+    vod_name: name,
+    vod_pic: normalizeCover(raw.cover_url || raw.cover),
+    vod_remarks: remarks.join(" · "),
+  };
+}
+
+function catalogStateKey(kind, key) {
+  return kind + "\0" + key;
+}
+
+async function loadCatalogPage(kind, key, target, loader) {
+  const stateKey = catalogStateKey(kind, key);
+  let state = catalogStates.get(stateKey);
+  if (state && Date.now() - state.at > CATALOG_TTL) {
+    catalogStates.delete(stateKey);
+    state = null;
+  }
+  if (!state) {
+    state = { at: Date.now(), pages: new Map(), cursor: "", hasMore: true, seen: new Map() };
+    catalogStates.set(stateKey, state);
+    while (catalogStates.size > CATALOG_MAX) catalogStates.delete(catalogStates.keys().next().value);
+  }
+  while (state.pages.size < target && state.hasMore) {
+    const previousCursor = state.cursor;
+    const result = await loader(previousCursor);
+    const rawItems = Array.isArray(result && result.items) ? result.items : [];
+    const fresh = [];
+    for (const raw of rawItems) {
+      const id = text(raw && (raw.id !== undefined ? raw.id : raw.series_id)).trim();
+      if (!/^\d+$/.test(id) || state.seen.has(id)) continue;
+      const mapped = toCatalogVod(raw);
+      if (!mapped) continue;
+      state.seen.set(id, true);
+      fresh.push(mapped);
+    }
+    const nextCursor = text(result && result.cursor);
+    state.pages.set(state.pages.size + 1, { items: fresh, hasMore: Boolean(result && result.has_more) });
+    state.cursor = nextCursor;
+    state.hasMore = Boolean(
+      result && result.has_more && rawItems.length > 0 && nextCursor && nextCursor !== previousCursor,
+    );
+    state.at = Date.now();
+    if (!rawItems.length) break;
+  }
+  const current = state.pages.get(target);
+  return {
+    page: target,
+    hasMore: Boolean(current && current.hasMore),
+    list: (current && current.items) || [],
+  };
+}
+
+/** 原生 App 首页：分类、题材筛选与榜单入口（与官网 SSR home 同构）。 */
+export async function homeHongguo() {
+  const client = await getClient();
+  const classes = [
+    { type_id: "real-drama", type_name: "真人剧" },
+    { type_id: "comic-drama", type_name: "漫剧" },
+    { type_id: "ai-drama", type_name: "AI剧" },
+    { type_id: "comic", type_name: "漫画" },
+  ];
+  const filters = [];
+  for (const [route, genre] of Object.entries(GENRE_BY_ROUTE)) {
+    let rows;
+    const cached = panelCache.get(genre);
+    if (cached && Date.now() - cached.at < PANEL_TTL) rows = cached.rows;
+    else {
+      rows = await client.shortFilterPanel(genre);
+      panelCache.set(genre, { at: Date.now(), rows });
+    }
+    const theme = (Array.isArray(rows) ? rows : []).find((row) => row && row.key === "category_dim_theme");
+    const options = [];
+    const seen = new Set();
+    for (const option of (theme && Array.isArray(theme.options) ? theme.options : [])) {
+      const value = text(option && option.value).trim();
+      const name = text(option && option.name).trim();
+      if (!value || !name || seen.has(value)) continue;
+      seen.add(value);
+      options.push({ value, name });
+    }
+    if (options.length) filters.push({ key: "topic", name: "题材", types: [route], options });
+  }
+  return {
+    class: classes,
+    filters,
+    rankings: RANKS.map((row) => ({ id: row.id, name: row.name })),
+  };
+}
+
+/** 原生 App 分类/榜单分页；不支持的分类（漫画）返回 null 交由官网 SSR 兜底。 */
+export async function categoryHongguo(tid, page = 1, filter = {}) {
+  const key = text(tid).trim();
+  const target = Math.max(1, Number(page) || 1);
+  const client = await getClient();
+  const rank = RANK_BY_ID.get(key);
+  if (rank) {
+    return await loadCatalogPage("rank", key, target, async (cursor) => {
+      const query = { ...rank.query };
+      if (cursor) query.cursor = cursor;
+      return await client.shortRank(query);
+    });
+  }
+  const genre = GENRE_BY_ROUTE[key];
+  if (!genre) return null;
+  const topic = text(filter && filter.topic).trim();
+  const selections = { genre: [genre] };
+  if (topic) selections.category_dim_theme = [topic];
+  return await loadCatalogPage("filter", key + "\0" + topic, target, async (cursor) => {
+    const query = { selections };
+    if (cursor) query.cursor = cursor;
+    return await client.shortFilter(query);
+  });
 }
 
 /** 取整部剧的完整分集目录（官网 SSR 只给前几集免费内容）。 */

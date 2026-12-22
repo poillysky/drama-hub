@@ -26,12 +26,12 @@ const meta = {
   content: "成人短剧",
   noDirect: false,
   proxy: "",
-  description: "成人短剧 · 频道分类与搜索",
+  description: "App 接口 · 成人短剧 · 频道分类/搜索",
   author: "drama-hub",
   type: "video",
   icon: "",
   features: ["search", "categories"],
-  updateUrl: ""
+  updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/huangdou.js"
 };
 
 const HOSTS = [

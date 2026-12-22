@@ -21,12 +21,12 @@ const meta = {
   content: "AI 短剧",
   noDirect: true,
   proxy: "",
-  description: "AI 短剧 / 漫剧 / 换脸 / 魔改",
+  description: "Web 接口 · AI 短剧/漫剧/换脸/魔改 · 榜单/搜索",
   author: "drama-hub",
   type: "video",
   icon: "",
   features: ["search", "categories"],
-  updateUrl: ""
+  updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/huangguoai.js"
 };
 
 const MIRRORS = [

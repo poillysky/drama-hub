@@ -15,12 +15,12 @@
 const meta = {
   id: "hongguo",
   name: "红果",
-  version: "1.2.0",
+  version: "1.3.0",
   tier: "serious",
   content: "短剧",
   noDirect: false,
   proxy: "",
-  description: "真人剧 / 漫剧 / AI 剧 / 漫画 · 热播榜与搜索；宿主通道补全搜索与完整分集",
+  description: "Web + App 接口 · 真人剧/漫剧/AI剧/漫画 · 热播榜/搜索",
   author: "drama-hub",
   type: "video",
   icon: "",
@@ -410,8 +410,18 @@ async function play(flag, id, flags) {
   const vid = cleanId(id);
   const header = { "User-Agent": UA, "Referer": SITE + "/" };
   if (!vid) return { parse: 0, url: "", header: header };
-  // 官网公开目录对数字分集 vid 同样提供稳定 360P MP4，直接走公开源即可；
-  // 不再依赖 App 签名取流（上游匿名通道已长期回空包），全部分集统一走 360P。
+  // 数字分集 vid 走宿主原生 App 取流 + CENC 解密；取流失败时宿主自动回落官网 360P。
+  if (/^\d+$/.test(vid)) {
+    return {
+      parse: 0,
+      local: true,
+      vid: vid,
+      url: "/api/hg/stream?vid=" + encodeURIComponent(vid),
+      fallbackUrl: publicUrl(vid, BASE_TIER),
+      header: header
+    };
+  }
+  // 非数字分集（官网 v1_ 预览 id）直接走官网公开 360P。
   return { parse: 0, url: publicUrl(vid, BASE_TIER), header: header, tier: BASE_TIER, degraded: true };
 }
 

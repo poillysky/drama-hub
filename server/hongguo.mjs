@@ -4,13 +4,13 @@ import { createReadStream } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { request } from "./kernel/http.mjs";
+import { fetchHongguoModel } from "./hongguo-native.mjs";
 
 /**
  * 红果播放：宿主侧 CENC 解密流。
  *
  * 链路：
- *   1) 直接调 worker-a 插件的 /play（进程内调用，不走 HTTP，也不触发私网抓取限制）
- *      拿到某集 5 档 video_list（360p/480p/540p/720p/1080p，H.265 + CENC 加密）；
+ *   1) 原生 App 通道（hongguo-native.mjs）取某集 video_list（含 1080P HEVC + CENC 加密）；
  *   2) 每档的 encrypt_info.spade_a 派生 16 字节 AES-128 key；
  *   3) 下载加密 mp4，按 senc 里的 IV 做 CENC-AES-CTR 样本级解密，
  *      同时把 stsd 的 encv/enca 改回 hvc1/avc1/mp4a、删掉 sinf/senc 等保护 box；
@@ -19,11 +19,13 @@ import { request } from "./kernel/http.mjs";
  * 本机没有 ffmpeg，所以整条链路是纯 JS（参考实现见 duanju-refs/Veyra/server/hongguo-decrypt.js）。
  */
 
-const CDN_UA = "com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C)";
+const CDN_UA =
+  "com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)";
 const CACHE_DIR = path.join(os.tmpdir(), "drama-hub-hg");
 const CACHE_KEEP = 18;
 const MAX_DOWNLOAD = 80 * 1024 * 1024;
-const MODEL_TTL = 10 * 60 * 1000;
+// 原生播放模型的 CDN 地址有签名时效，短缓存，过期后重新向 App 接口取模型。
+const MODEL_TTL = 3 * 60 * 1000;
 
 // quality_type 越小越清晰（40=360p … 1=1080p）；video_meta 缺 definition 时兜底。
 const TIER_BY_QUALITY = { 1: "1080p", 10: "720p", 20: "540p", 30: "480p", 40: "360p" };
@@ -33,32 +35,10 @@ const plainJobs = new Map();
 
 /* ---------------- 取 model ---------------- */
 
-function modelOf(json, vid) {
-  if (!json || typeof json !== "object") return null;
-  const models = json.models && typeof json.models === "object" ? json.models : {};
-  return models[vid] || models[String(vid)] || null;
-}
-
-function callWorker(plugins, vid) {
-  return (async () => {
-    const response = await plugins.call("worker-a", "/play", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ vids: [vid] }),
-    });
-    const json = await response.json().catch(() => null);
-    if (!response.ok) throw new Error("worker 返回 HTTP " + response.status);
-    const model = modelOf(json, vid);
-    if (model) return model;
-    const kind = json && json.kind ? String(json.kind) : "empty";
-    throw new Error("worker 取流失败（" + kind + "）");
-  })();
-}
-
-function getModel(plugins, vid) {
+function getModel(vid, proxy = "") {
   const hit = modelCache.get(vid);
   if (hit && Date.now() - hit.at < MODEL_TTL) return hit.value;
-  const value = callWorker(plugins, vid);
+  const value = fetchHongguoModel(vid, { proxy: proxy || "" });
   modelCache.set(vid, { at: Date.now(), value: value });
   value.catch(() => {
     const row = modelCache.get(vid);
@@ -79,7 +59,7 @@ function definitionOf(row) {
 function orderedRows(model, wanted) {
   const list = Array.isArray(model && model.video_list) ? model.video_list : [];
   const rows = list
-    .filter((row) => row && /^https?:\/\//i.test(String(row.main_url || "")))
+    .filter((row) => row && /^https?:\/\//i.test(String(row.main_url || row.backup_url || "")))
     .filter((row) => !/bytevc2|bvc2/i.test(String((row.video_meta && row.video_meta.codec_type) || "")))
     .sort((a, b) => Number(a.quality_type) - Number(b.quality_type));
   const want = String(wanted || "").trim();
@@ -89,12 +69,12 @@ function orderedRows(model, wanted) {
   return [first].concat(rows.filter((row) => row !== first));
 }
 
-/** 给 /api/play 用：确认 worker 可用并给出实际档位（前端清晰度角标）。 */
-export async function resolveHongguoTier(plugins, vid, wanted = "") {
+/** 给 /api/play 用：确认原生 App 模型可用并给出实际档位（前端清晰度角标）。 */
+export async function resolveHongguoTier(vid, wanted = "", proxy = "") {
   if (!/^\d+$/.test(String(vid || ""))) throw new Error("vid 非法");
-  const model = await getModel(plugins, vid);
+  const model = await getModel(vid, proxy);
   const rows = orderedRows(model, wanted);
-  if (!rows.length) throw new Error("worker 没有返回可用档位");
+  if (!rows.length) throw new Error("没有返回可解密的档位");
   return definitionOf(rows[0]);
 }
 
@@ -461,14 +441,26 @@ async function trimCache(keep = CACHE_KEEP) {
   for (const row of rows.slice(keep)) await fs.unlink(row.full).catch(() => {});
 }
 
-async function buildPlain(plugins, proxy, vid, row) {
+async function buildPlain(proxy, vid, row) {
   const tier = definitionOf(row);
-  const mainUrl = String(row.main_url || "");
-  if (!/^https?:\/\//i.test(mainUrl)) throw new Error("缺少播放地址");
+  const candidates = [row.main_url, row.backup_url, ...(Array.isArray(row.backup_url_list) ? row.backup_url_list : [])]
+    .map((value) => String(value || ""))
+    .filter((value, index, list) => /^https?:\/\//i.test(value) && list.indexOf(value) === index);
+  if (!candidates.length) throw new Error("缺少播放地址");
   const enc = row.encrypt_info || {};
   if (!enc.encrypt || !enc.spade_a) throw new Error("该档位不是可解密的 CENC 流");
 
-  const res = await download(mainUrl, proxy);
+  let res = null;
+  let downloadError = null;
+  for (const candidate of candidates) {
+    try {
+      res = await download(candidate, proxy);
+      break;
+    } catch (error) {
+      downloadError = error;
+    }
+  }
+  if (!res) throw downloadError || new Error("下载失败");
   const expected = Number((row.video_meta && row.video_meta.size) || 0);
   if (expected && Math.abs(res.body.length - expected) > 1024) {
     throw new Error("下载体积不符（" + res.body.length + " ≠ " + expected + "）");
@@ -487,15 +479,15 @@ async function buildPlain(plugins, proxy, vid, row) {
 }
 
 /** 确保某集某档位的明文已就绪；同集并发只跑一次。 */
-export function ensurePlain({ plugins, proxy }, vid, tier = "") {
+export function ensurePlain(vid, tier = "", proxy = "") {
   const key = vid + ":" + (tier || "auto");
   const running = plainJobs.get(key);
   if (running) return running;
 
   const job = (async () => {
-    const model = await getModel(plugins, vid);
+    const model = await getModel(vid, proxy);
     const rows = orderedRows(model, tier);
-    if (!rows.length) throw new Error("worker 没有返回可用档位");
+    if (!rows.length) throw new Error("没有返回可解密的档位");
     let last = null;
     for (const row of rows) {
       const def = definitionOf(row);
@@ -503,7 +495,7 @@ export function ensurePlain({ plugins, proxy }, vid, tier = "") {
       const stat = await fs.stat(cached).catch(() => null);
       if (stat && stat.size > 1024) return { path: cached, tier: def, size: stat.size };
       try {
-        return await buildPlain(plugins, proxy, vid, row);
+        return await buildPlain(proxy, vid, row);
       } catch (error) {
         last = error;
       }
@@ -517,8 +509,8 @@ export function ensurePlain({ plugins, proxy }, vid, tier = "") {
 }
 
 /**
- * 手动重置：清掉该集的 worker 缓存与该集所有明文缓存。
- * worker 侧临时空包造成的降级会在下次请求时重新探测（仍从 1080p 试起）。
+ * 手动重置：清掉该集的模型缓存与该集所有明文缓存。
+ * 下次请求重新取原生 App 模型（仍从最高可用档起试）。
  */
 export async function resetHongguo(vid) {
   const id = String(vid || "").trim();
@@ -593,7 +585,7 @@ async function serveFile(req, res, file) {
  * GET /api/hg/stream?vid=<分集 vid>&tier=<可选 1080p…360p>
  * 首次请求会取流+下载+解密（较慢），之后直接读临时目录缓存。
  */
-export async function handleHongguoStream(req, res, url, { plugins, proxy }) {
+export async function handleHongguoStream(req, res, url, { proxy = "" } = {}) {
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.writeHead(405, { allow: "GET, HEAD" });
     return res.end();
@@ -604,9 +596,16 @@ export async function handleHongguoStream(req, res, url, { plugins, proxy }) {
 
   let plain;
   try {
-    plain = await ensurePlain({ plugins, proxy }, vid, tier);
+    plain = await ensurePlain(vid, tier, proxy);
   } catch (error) {
-    return sendText(res, 502, "红果解密失败：" + String((error && error.message) || error));
+    // 原生 App 取流/解密全部失败：官网公开 360P 作为最后兜底（302 让播放器直接跟随）。
+    const message = String((error && error.message) || error);
+    console.warn("[hongguo] 原生流失败，回落官网 360P: " + message);
+    res.writeHead(302, {
+      location: "https://hongguoduanju.com/video/public/" + encodeURIComponent(vid) + "/360p.mp4",
+      "cache-control": "no-store",
+    });
+    return res.end();
   }
 
   try {

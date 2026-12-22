@@ -20,12 +20,12 @@ const meta = {
   content: "短剧",
   noDirect: false,
   proxy: "",
-  description: "河马剧场 · 分类榜单与搜索",
+  description: "Web + App 接口 · 分类/榜单/搜索 · 720P",
   author: "drama-hub",
   type: "video",
   icon: "",
   features: ["search", "categories"],
-  updateUrl: ""
+  updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/hema.js"
 };
 
 const SITE = "https://kuaikaw.cn";

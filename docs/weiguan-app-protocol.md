@@ -119,3 +119,13 @@ detail    110000071288839779 → 94 集
 play      ep1/ep50/ep94 → MP4 直链
 stream    /api/stream → 206 + video/mp4（ftypisom）
 ```
+
+## 十、v1.1.0 榜单恢复（rank/list 会话签名）
+
+`rank/list` 不带签名恒返回 `{"code":403,"msg":"禁止访问"}`，必须走会话签名链路：
+
+1. `POST session/create`：客户端生成 ECDH P-256 密钥对，将 SPKI 公钥 Base64 用 App 内置 RSA 公钥（PKCS#1 v1.5）加密，连同 `deviceId/nonce/timestamp` 等公共参数发出，得到 `sessionId` 与 `serverEphemeralPublicKey`；
+2. 用 ECDH 派生共享密钥，key = `base64(sharedSecret)`；
+3. 请求 `rank/list` 时：公共参数 + 业务参数按键名排序拼 `key+value`，末尾追加 `timestamp+nonce`，`X-Sign = HMAC-SHA256(key, signText)`，请求头带 `X-Session-Id / X-Sign / X-Timestamp / X-Nonce`。
+
+`rank/index` 仍可无签名调用（返回 1~5 五个榜单定义）。会话过期（约 5 分钟）或接口非 200 时自动重建会话重试一次。实测 `rank:1..5` 各返回 30 条。

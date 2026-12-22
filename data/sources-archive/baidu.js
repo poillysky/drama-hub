@@ -23,12 +23,12 @@ const meta = {
   content: "短剧",
   noDirect: false,
   proxy: "",
-  description: "免费短剧 · 热播榜单与推荐",
+  description: "App 接口 · 免费短剧 · 推荐/四榜单/1080P",
   author: "drama-hub",
   type: "video",
   icon: "",
   features: ["categories"],
-  updateUrl: ""
+  updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/baidu.js"
 };
 
 const HOST = "https://sv.baidu.com/haokan/";

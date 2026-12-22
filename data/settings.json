@@ -27,7 +27,14 @@
     "enabled": true
   },
   "sources": {
-    "order": [],
+    "order": [
+      "hongguo",
+      "hema",
+      "weiguan",
+      "huangdou",
+      "huangguoai",
+      "yeguo"
+    ],
     "hidden": []
   }
 }
