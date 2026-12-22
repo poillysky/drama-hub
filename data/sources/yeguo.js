@@ -20,7 +20,7 @@ const meta = {
   content: "成人短剧",
   noDirect: false,
   proxy: "",
-  description: "野果短剧（api.php 加密接口）：主题/筛选、搜索、详情与 HLS 播放",
+  description: "成人短剧 · 主题筛选与搜索",
   author: "drama-hub",
   type: "video",
   icon: "",

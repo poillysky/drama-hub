@@ -21,7 +21,7 @@ const meta = {
   content: "AI 短剧",
   noDirect: true,
   proxy: "",
-  description: "黄果 AI 短剧 / 漫剧 / 换脸 / 魔改，官方直连接口 + 签名 HLS 播放",
+  description: "AI 短剧 / 漫剧 / 换脸 / 魔改",
   author: "drama-hub",
   type: "video",
   icon: "",

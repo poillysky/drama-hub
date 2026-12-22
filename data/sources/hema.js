@@ -20,7 +20,7 @@ const meta = {
   content: "短剧",
   noDirect: false,
   proxy: "",
-  description: "河马剧场官网分类/榜单/搜索 + App 协议全集详情与 720P 播放，匿名初始化自动恢复", 
+  description: "河马剧场 · 分类榜单与搜索",
   author: "drama-hub",
   type: "video",
   icon: "",

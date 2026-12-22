@@ -20,7 +20,7 @@ const meta = {
   content: "短剧",
   noDirect: false,
   proxy: "",
-  description: "红果短剧官网，真人剧/漫剧/AI剧/漫画分类、热播榜与搜索；播放走 App 加密流，由宿主侧解密输出 1080P/720P",
+  description: "真人剧 / 漫剧 / AI 剧 / 漫画 · 热播榜与搜索",
   author: "drama-hub",
   type: "video",
   icon: "",

@@ -23,7 +23,7 @@ const meta = {
   content: "短剧",
   noDirect: false,
   proxy: "",
-  description: "百度好看免费短剧 App 接口：四榜单/推荐/全集详情与蓝光直链播放（游标翻页拉全剧）",
+  description: "免费短剧 · 热播榜单与推荐",
   author: "drama-hub",
   type: "video",
   icon: "",

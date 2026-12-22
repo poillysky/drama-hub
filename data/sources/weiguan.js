@@ -23,7 +23,7 @@ const meta = {
   content: "短剧",
   noDirect: false,
   proxy: "",
-  description: "围观短剧（小米系）App 接口：首页/榜单/分类/搜索 + 全集 H5 播放地址 AES 解密直链",
+  description: "短剧榜单 · 分类与搜索",
   author: "drama-hub",
   type: "video",
   icon: "",

@@ -26,7 +26,7 @@ const meta = {
   content: "成人短剧",
   noDirect: false,
   proxy: "",
-  description: "黄豆短剧（Forward 加密接口）：频道/分类、搜索、详情与签名 HLS 播放",
+  description: "成人短剧 · 频道分类与搜索",
   author: "drama-hub",
   type: "video",
   icon: "",
