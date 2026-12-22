@@ -1,6 +1,7 @@
 import { handleStream } from "./stream.mjs";
 import { handleCover, isEncryptedCover, signCover } from "./cover.mjs";
 import { handleHongguoStream, resolveHongguoTier, resetHongguo } from "./hongguo.mjs";
+import { searchHongguo, detailHongguo } from "./hongguo-sdk.mjs";
 import { issueToken } from "./kernel/token.mjs";
 import { baseUrlOf } from "./kernel/playlist.mjs";
 import { fetchSourceCode } from "./sources.mjs";
@@ -10,7 +11,7 @@ import { cacheStats, clearCache, configureCaches } from "./kernel/mediacache.mjs
 import { setConcurrency, queueState } from "./kernel/segqueue.mjs";
 
 const APP_NAME = "聚合短剧";
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.0.1";
 const MAX_BODY = 2 * 1024 * 1024;
 const PRIVATE_CODE = String(process.env.PRIVATE_ACCESS_CODE || "");
 
@@ -181,15 +182,14 @@ export function createApi({ registry, plugins }) {
           return sendJson(res, 200, await searchAll(req, registry, word, page, tier));
         }
         guardPrivate(req, sourceTier(registry, source));
-        const data = await registry.call(source, "search", [word, false, page]);
-        return sendJson(res, 200, normalizePage(source, data, req));
+        return sendJson(res, 200, await searchSource(req, registry, source, word, page));
       }
 
       if (route === "/detail") {
         const source = requireParam(url, "source");
         const id = stripSourcePrefix(source, requireParam(url, "id"));
         guardPrivate(req, sourceTier(registry, source));
-        const data = await registry.call(source, "detail", [id]);
+        const data = await detailSource(registry, source, id);
         return sendJson(res, 200, normalizeDetail(registry, source, data, req));
       }
 
@@ -208,6 +208,35 @@ export function createApi({ registry, plugins }) {
       sendJson(res, statusOf(code), { error: publicMessage(error), code });
     }
   };
+}
+
+/* ---------------- 红果宿主通道 ---------------- */
+
+// 红果官网搜索 JSON 被安全壳拦截、详情 SSR 只给少量免费分集：
+// 优先走宿主封装的 openhongguo SDK 取搜索与完整分集，失败再回落源脚本自身实现。
+async function searchSource(req, registry, source, word, page) {
+  if (source === "hongguo") {
+    try {
+      const data = await searchHongguo(word, page);
+      if (data.list.length || Number(page) === 1) return normalizePage(source, data, req);
+    } catch {
+      /* SDK 不可用时回落官网实现 */
+    }
+  }
+  const data = await registry.call(source, "search", [word, false, page]);
+  return normalizePage(source, data, req);
+}
+
+async function detailSource(registry, source, id) {
+  if (source === "hongguo") {
+    try {
+      const data = await detailHongguo(id);
+      if (data && data.list && data.list.length) return data;
+    } catch {
+      /* SDK 不可用时回落官网 SSR */
+    }
+  }
+  return await registry.call(source, "detail", [id]);
 }
 
 /* ---------------- 归一化 ---------------- */
@@ -258,7 +287,7 @@ async function searchAll(req, registry, word, page, tier) {
     rows.map(async (row) => ({
       source: row.id,
       name: row.name,
-      ...normalizePage(row.id, await registry.call(row.id, "search", [word, false, page]), req),
+      ...(await searchSource(req, registry, row.id, word, page)),
     })),
   );
   const groups = [];

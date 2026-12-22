@@ -15,17 +15,17 @@
 const meta = {
   id: "hongguo",
   name: "红果",
-  version: "1.1.0",
+  version: "1.2.0",
   tier: "serious",
   content: "短剧",
   noDirect: false,
   proxy: "",
-  description: "真人剧 / 漫剧 / AI 剧 / 漫画 · 热播榜与搜索",
+  description: "真人剧 / 漫剧 / AI 剧 / 漫画 · 热播榜与搜索；宿主通道补全搜索与完整分集",
   author: "drama-hub",
   type: "video",
   icon: "",
   features: ["search", "categories"],
-  updateUrl: "https://raw.githubusercontent.com/poillysky/poillypulgins/main/drama-hub/hongguo.js"
+  updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/hongguo.js"
 };
 
 const SITE = "https://hongguoduanju.com";
@@ -410,19 +410,8 @@ async function play(flag, id, flags) {
   const vid = cleanId(id);
   const header = { "User-Agent": UA, "Referer": SITE + "/" };
   if (!vid) return { parse: 0, url: "", header: header };
-  // 分集 vid（纯数字）走宿主解密：worker 插件取 App 加密流，宿主派生 spade_a 密钥
-  // 做 CENC 解密后按 Range 回吐，1080p/720p/540p/480p/360p 都能播。
-  if (/^\d+$/.test(vid)) {
-    return {
-      parse: 0,
-      local: true,
-      vid: vid,
-      url: "/api/hg/stream?vid=" + encodeURIComponent(vid),
-      tier: "",
-      degraded: false
-    };
-  }
-  // 非分集 vid 才回官网公开源（只有 360p 稳定），保持旧行为。
+  // 官网公开目录对数字分集 vid 同样提供稳定 360P MP4，直接走公开源即可；
+  // 不再依赖 App 签名取流（上游匿名通道已长期回空包），全部分集统一走 360P。
   return { parse: 0, url: publicUrl(vid, BASE_TIER), header: header, tier: BASE_TIER, degraded: true };
 }
 
