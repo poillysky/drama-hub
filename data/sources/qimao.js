@@ -16,7 +16,7 @@ const meta = {
   description: "App 接口 · 短剧 · 分类/榜单/搜索",
   author: "THL adapter",
   type: "video",
-  icon: "",
+  icon: "https://raw.githubusercontent.com/poillysky/drama-hub/main/web/brand/drama/qimao.png",
   features: ["search", "categories"],
   updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/qimao.js"
 };

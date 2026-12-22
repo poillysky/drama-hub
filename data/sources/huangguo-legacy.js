@@ -17,7 +17,7 @@ const meta = {
   description: "旧版 App 接口 · 成人短剧 · 旧剧库/分类/搜索",
   author: "drama-hub",
   type: "video",
-  icon: "",
+  icon: "https://raw.githubusercontent.com/poillysky/drama-hub/main/web/brand/drama/huangguo-legacy.png",
   features: ["search", "categories"],
   updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/huangguo-legacy.js"
 };

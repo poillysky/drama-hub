@@ -23,7 +23,7 @@ const meta = {
   description: "Web + App 接口 · 真人剧/漫剧/AI剧/漫画 · 热播榜/搜索",
   author: "drama-hub",
   type: "video",
-  icon: "",
+  icon: "https://raw.githubusercontent.com/poillysky/drama-hub/main/web/brand/drama/hongguo.png",
   features: ["search", "categories"],
   updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/hongguo.js"
 };

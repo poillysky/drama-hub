@@ -378,6 +378,7 @@ sources   order[] / hidden[]
 - 设计 token：`--p-canvas / --p-bg / --p-s1..s4 / --p-on / --p-mut / --p-dim / --p-primary / --p-line`，浅色在 `html[data-theme="light"]` 整块覆盖；层级用 `--elev-1/2/3` 阴影而非分割线。
 - 布局：顶部固定 `.topbar`（品牌 + 分区 + 搜索 + 源管理），底部 `#tabbar` 四视图（浏览 / 历史 / 收藏 / 设置）。
 - 视图：`setView()` 分发；历史与收藏读 `dh_history` / `dh_favs`（上限 60 条）。
+- **片源图标**：图标地址写在源脚本 `meta.icon`（GitHub 仓库 `web/brand/drama/<id>.png` 的 raw 地址）；前端 `brandLogo()` 请求 `/api/brand?id=<id>`，后端首次从远端拉取后写入内存 LRU + 磁盘 `data/brand-cache/`，之后依次命中，远端不可达时仍可用本地缓存；前端失败时回退本地 `/brand/drama/<id>.png`。
 - **浏览页每个源两页**（第 20 条）：源 chip 行下方是 `.browse-bar` 内的 `.segmented` 分段控件，切换 `state.browseTab`：
   - **榜单页**（`shelf`）：`loadShelf()` 每个 `rankings` 拉首页 12 条，渲染成多行横向滚动货架（`.shelf` + `.shelf-head` + `.shelf-track`），`SHELF_SIZE=12`。榜单不足 `SHELF_MIN_ROWS=3` 个时用 `class` 补货架。每行「查看全部」跳筛选页并选中该行 tid。
   - **筛选页**（`filter`）：`class` 导航 chip（榜单 id 若被选中会临时插到行首）+ 折叠筛选面板 + 海报网格 + 「加载更多」。筛选值按槽位独立高亮、独立清除。

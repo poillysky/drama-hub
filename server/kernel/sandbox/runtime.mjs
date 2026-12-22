@@ -16,6 +16,7 @@ const RE_TIER = /\btier\s*:\s*["']([^"']+)["']/;
 const RE_CONTENT = /\bcontent\s*:\s*["']([^"']+)["']/;
 const RE_NO_DIRECT = /\bnoDirect\s*:\s*(true|false)\b/;
 const RE_PROXY = /\bproxy\s*:\s*["']([^"']*)["']/;
+const RE_ICON = /\bicon\s*:\s*["']([^"']*)["']/;
 // home/detail/play 是任何源都必须能回答的三件事；category/search 允许缺省。
 const REQUIRED_METHODS = ["home", "detail", "play"];
 const TIERS = new Set(["serious", "private"]);
@@ -38,6 +39,7 @@ export function parseMeta(code) {
   const content = RE_CONTENT.exec(code);
   const noDirect = RE_NO_DIRECT.exec(code);
   const proxy = RE_PROXY.exec(code);
+  const icon = RE_ICON.exec(code);
   return {
     id: id ? id[1] : "",
     name: name ? name[1] : "",
@@ -48,6 +50,7 @@ export function parseMeta(code) {
     content: content ? content[1] : "短剧",
     noDirect: noDirect ? noDirect[1] === "true" : false,
     proxy: proxy ? proxy[1] : "",
+    icon: icon ? icon[1] : "",
   };
 }
 

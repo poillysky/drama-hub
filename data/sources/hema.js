@@ -23,7 +23,7 @@ const meta = {
   description: "Web + App 接口 · 分类/榜单/搜索 · 720P",
   author: "drama-hub",
   type: "video",
-  icon: "",
+  icon: "https://raw.githubusercontent.com/poillysky/drama-hub/main/web/brand/drama/hema.png",
   features: ["search", "categories"],
   updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/hema.js"
 };

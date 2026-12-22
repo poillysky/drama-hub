@@ -15,7 +15,7 @@ const meta = {
   description: "App 接口 · 短剧 · 分类/搜索/直链播放",
   author: "THL adapter",
   type: "video",
-  icon: "",
+  icon: "https://raw.githubusercontent.com/poillysky/drama-hub/main/web/brand/drama/xifan.png",
   features: ["search", "categories"],
   updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/xifan.js"
 };

@@ -3,5 +3,6 @@
 duanju-refs/
 node_modules/
 data/health.json
+data/brand-cache/
 data/plugins/
 data/openhongguo-device.json

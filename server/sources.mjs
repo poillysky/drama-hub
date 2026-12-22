@@ -121,6 +121,7 @@ export class SourceRegistry {
         description: item.meta.description,
         builtin: item.builtin,
         noDirect: item.meta.noDirect,
+        icon: item.meta.icon || "",
         updateUrl: this.updateUrlOf(item),
         // proxyEnabled：该源是否被允许走代理；proxy：最终实际使用的代理地址（空串=直连）。
         proxyEnabled: this.proxyAllowed(item.id),

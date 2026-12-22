@@ -1,5 +1,6 @@
 import { handleStream } from "./stream.mjs";
 import { handleCover, isEncryptedCover, signCover } from "./cover.mjs";
+import { handleBrand } from "./brand.mjs";
 import { handleHongguoStream, resolveHongguoTier, resetHongguo } from "./hongguo.mjs";
 import { searchHongguo, detailHongguo, homeHongguo, categoryHongguo } from "./hongguo-sdk.mjs";
 import { issueToken } from "./kernel/token.mjs";
@@ -11,7 +12,7 @@ import { cacheStats, clearCache, configureCaches } from "./kernel/mediacache.mjs
 import { setConcurrency, queueState } from "./kernel/segqueue.mjs";
 
 const APP_NAME = "聚合短剧";
-const APP_VERSION = "1.0.1";
+const APP_VERSION = "1.0.3";
 const MAX_BODY = 2 * 1024 * 1024;
 const PRIVATE_CODE = String(process.env.PRIVATE_ACCESS_CODE || "");
 
@@ -103,6 +104,10 @@ export function createApi({ registry, plugins }) {
 
       if (route === "/cover") {
         return await handleCover(req, res, url);
+      }
+
+      if (route === "/brand") {
+        return await handleBrand(req, res, url, registry);
       }
 
       // 红果加密流：宿主侧解密后按 Range 回吐（源沙箱访问不到本机，只能宿主做）。
@@ -310,6 +315,7 @@ async function searchAll(req, registry, word, page, tier) {
     rows.map(async (row) => ({
       source: row.id,
       name: row.name,
+      icon: row.icon || "",
       ...(await searchSource(req, registry, row.id, word, page)),
     })),
   );

@@ -108,20 +108,27 @@ function el(tag, cls, text) {
   return node;
 }
 
-const BRAND_LOGO_IDS = new Set([
-  "hongguo", "hema", "weiguan", "niuniu", "qimao", "xifan", "xingya",
-  "huangdou", "huangguoai", "huangguo-legacy", "yeguo",
-]);
-
-function brandLogo(id, cls) {
+// 片源图标地址写在源脚本 meta.icon 里（GitHub raw），后端 /api/brand 拉取并本地缓存。
+function brandLogo(id, cls, icon) {
   const key = String(id || "");
-  if (!BRAND_LOGO_IDS.has(key)) return null;
+  if (!icon) return null;
+  let hash = 0;
+  const text = String(icon);
+  for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) | 0;
   const img = el("img", cls || "brand-logo");
-  img.src = "/brand/drama/" + encodeURIComponent(key) + ".png";
+  img.src = "/api/brand?id=" + encodeURIComponent(key) + "&v=" + (hash >>> 0).toString(36);
   img.alt = "";
   img.loading = "lazy";
   img.decoding = "async";
-  img.onerror = () => img.remove();
+  let fallback = false;
+  img.onerror = () => {
+    if (!fallback) {
+      fallback = true;
+      img.src = "/brand/drama/" + encodeURIComponent(key) + ".png";
+      return;
+    }
+    img.remove();
+  };
   return img;
 }
 
@@ -526,7 +533,7 @@ function renderSearchGroups() {
     const sec = el("section", "shelf search-group");
     const head = el("div", "shelf-head");
     const title = el("h3", "shelf-title");
-    const logo = brandLogo(group.source, "brand-logo");
+    const logo = brandLogo(group.source, "brand-logo", group.icon);
     if (logo) title.append(logo);
     title.append(el("span", "name", group.name));
     head.append(title);
@@ -648,7 +655,7 @@ function renderBrowse() {
   const sourceBar = el("div", "chips");
   for (const row of state.sources) {
     const chip = el("button", "chip source-chip" + (row.id === state.activeSource ? " active" : ""));
-    const logo = brandLogo(row.id, "brand-logo");
+    const logo = brandLogo(row.id, "brand-logo", row.icon);
     if (logo) chip.append(logo);
     chip.append(el("span", "name", row.name));
     chip.onclick = async () => {
@@ -2342,7 +2349,7 @@ function renderSourceRow(row, tierList = []) {
   const item = el("div", "source-row");
   const left = el("div", "source-main");
   const title = el("div", "source-title");
-  const logo = brandLogo(row.id, "brand-logo source-logo");
+  const logo = brandLogo(row.id, "brand-logo source-logo", row.icon);
   if (logo) title.append(logo);
   title.append(el("span", "name", row.name));
   title.append(el("span", "badge " + row.tier, row.tier === "private" ? "私密" : "正经"));

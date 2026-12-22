@@ -26,7 +26,7 @@ const meta = {
   description: "App 接口 · 短剧 · 榜单/分类/搜索",
   author: "drama-hub",
   type: "video",
-  icon: "",
+  icon: "https://raw.githubusercontent.com/poillysky/drama-hub/main/web/brand/drama/weiguan.png",
   features: ["search", "categories"],
   updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/weiguan.js"
 };
