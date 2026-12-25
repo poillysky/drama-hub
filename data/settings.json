@@ -36,9 +36,9 @@
       "yeguo"
     ],
     "hidden": [],
-    "repo": "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources"
+    "repo": "https://raw.githubusercontent.com/poillysky/drama-hub/data/data/sources"
   },
   "plugins": {
-    "repo": "https://raw.githubusercontent.com/poillysky/drama-hub/main/plugins"
+    "repo": "https://raw.githubusercontent.com/poillysky/drama-hub/data/plugins"
   }
 }

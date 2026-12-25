@@ -34,12 +34,13 @@ PORT=8795 OUTBOUND_PROXY=http://127.0.0.1:7897 node server/index.mjs
 
 项目本体不内置任何源（`data/sources/`、`data/sources-archive/` 已从仓库移除并 gitignore），只做壳：
 启动时 `registry.syncRepo()` 从配置的源仓库拉取源文件到 `data/sources/`，再 `scan()` 加载。
-- 仓库配置：`SOURCE_REPO` 环境变量优先，其次 `data/settings.json` 的 `sources.repo`（当前指向 `https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources`）。
+- 仓库配置：`SOURCE_REPO` 环境变量优先，其次 `data/settings.json` 的 `sources.repo`（当前指向 `https://raw.githubusercontent.com/poillysky/drama-hub/data/data/sources`）。
+- 仓库结构：`main` 分支只放壳代码；源与插件放在同仓库 `data` 分支（`data/sources/`、`plugins/`），`main` 不跟踪任何 `.js` 数据源和插件文件（`.gitignore` 已忽略），运行时从 `data` 分支拉取。
 - 支持地址：GitHub 仓库目录（raw 目录地址或 `github.com/<owner>/<repo>[/tree/<branch>/<dir>]`）或 `.json` 清单（元素可为文件名、URL 或 `{url,name}`）。
 - 目录发现顺序：目录内 `index.json` 清单 → jsDelivr flat 列表（免 GitHub API 限流）→ GitHub contents API（可用 `GITHUB_TOKEN` 提额）。
 - 拉取失败保留本地缓存；只清理「上次仓库下发、本轮仓库已移除」的源，用户手动导入的源不受影响；同步会把 `state.urls[id]` 绑定到仓库地址，单源「更新」也回源同一仓库。
 
-插件同理不内置（`plugins/*.js` 已 gitignore）：启动时 `plugins.syncRepo()` 从 `PLUGIN_REPO` / `settings.plugins.repo`（当前为 `https://raw.githubusercontent.com/poillysky/drama-hub/main/plugins`）拉取单文件插件到 `plugins/`。
+插件同理不内置（`plugins/*.js` 已 gitignore）：启动时 `plugins.syncRepo()` 从 `PLUGIN_REPO` / `settings.plugins.repo`（当前为 `https://raw.githubusercontent.com/poillysky/drama-hub/data/plugins`）拉取单文件插件到 `plugins/`。
 - 下载后先写临时 `.mjs` import 校验能否导出 `fetch`，失败保留本地旧文件；只清理上次仓库下发、本轮仓库已移除的托管插件，用户上传的插件保留。
 - 列表接口每行带 `updateUrl`，`POST /api/plugins/:id/update` 回源更新并热替换（失败由 `install` 回滚旧版本）；`POST /api/plugins/sync` 手动全量同步。
 - 源与插件共用 `server/kernel/repolist.mjs`（GitHub 目录发现并行探测 index.json 与 jsDelivr，文件下载有界并发 4）。

@@ -1,4 +1,6 @@
 import path from "node:path";
+import fs from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { requestVia } from "./http.mjs";
 import { fail } from "./errors.mjs";
 
@@ -47,6 +49,21 @@ export async function fetchRemote(url, options = {}) {
   throw last || fail("UPSTREAM", "下载失败：网络不可达");
 }
 
+/**
+ * 本地文件与仓库清单里的 sha256(base64) 一致时，直接返回本地内容，跳过网络下载。
+ * jsDelivr 的 flat 清单自带同样的 sha256 摘要，启动同步时未变化的源/插件零下载。
+ */
+export async function readIfHashMatches(file, hash) {
+  if (!hash) return null;
+  try {
+    const buf = await fs.readFile(file);
+    if (createHash("sha256").update(buf).digest("base64") !== hash) return null;
+    return buf.toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
 /** 有界并发映射：仓库同步并行下载多个文件，避免逐个走代理把启动拖慢。 */
 export async function mapPool(items, limit, worker) {
   const results = new Array(items.length);
@@ -91,7 +108,11 @@ function manifestFiles(data, manifestUrl) {
       continue;
     }
     if (!/^https?:$/.test(absolute.protocol)) continue;
-    files.push({ name: path.basename(absolute.pathname), url: absolute.toString() });
+    files.push({
+      name: path.basename(absolute.pathname),
+      url: absolute.toString(),
+      hash: row && typeof row === "object" && typeof row.hash === "string" ? row.hash : "",
+    });
   }
   return files;
 }
@@ -148,9 +169,13 @@ export async function listRepoFiles(repo, options = {}) {
       .then((text) => JSON.parse(text))
       .then((flat) =>
         (Array.isArray(flat && flat.files) ? flat.files : [])
-          .map((row) => String((row && row.name) || ""))
-          .filter((name) => name.startsWith(prefix) && !name.slice(prefix.length).includes("/") && /\.js$/i.test(name))
-          .map((name) => ({ name: path.basename(name), url: `${rawBase}/${name.slice(prefix.length)}` })),
+          .map((row) => ({ name: String((row && row.name) || ""), hash: String((row && row.hash) || "") }))
+          .filter((row) => row.name.startsWith(prefix) && !row.name.slice(prefix.length).includes("/") && /\.js$/i.test(row.name))
+          .map((row) => ({
+            name: path.basename(row.name),
+            url: `${rawBase}/${row.name.slice(prefix.length)}`,
+            hash: row.hash,
+          })),
       )
       .catch(() => []);
   })();

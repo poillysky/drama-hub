@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { readJson, writeJson } from "./kernel/store.mjs";
 import { fail } from "./kernel/errors.mjs";
-import { fetchRemote, fetchRepoText as fetchRepoTxt, listRepoFiles, mapPool } from "./kernel/repolist.mjs";
+import { fetchRemote, fetchRepoText as fetchRepoTxt, listRepoFiles, mapPool, readIfHashMatches } from "./kernel/repolist.mjs";
 import { getSettings } from "./kernel/settings.mjs";
 import { globalProxy } from "./sources.mjs";
 
@@ -219,14 +219,16 @@ export class PluginRegistry {
         console.warn(`[plugins] 仓库插件名不合法，跳过: ${name}`);
         return;
       }
-      let code;
-      try {
-        code = await fetchRepoTxt(file.url, { proxy: globalProxy() });
-      } catch (error) {
-        failed += 1;
-        console.warn(`[plugins] 拉取仓库插件 ${name} 失败: ${String((error && error.message) || error)}`);
-        await keepExisting(id);
-        return;
+      let code = await readIfHashMatches(path.join(this.dir, id + ".js"), file.hash);
+      if (code == null) {
+        try {
+          code = await fetchRepoTxt(file.url, { proxy: globalProxy() });
+        } catch (error) {
+          failed += 1;
+          console.warn(`[plugins] 拉取仓库插件 ${name} 失败: ${String((error && error.message) || error)}`);
+          await keepExisting(id);
+          return;
+        }
       }
       const check = await this.validateCandidate(id, code);
       if (!check.ok) {
