@@ -9,30 +9,24 @@ import { fail } from "./errors.mjs";
  * 项目本体不内置业务内容，启动时从这里把仓库里的文件同步到本地缓存目录。
  */
 
-// GitHub 系域名直连在部分网络下会被黑洞（挂满整个超时），配了代理时优先走代理。
-const PREFER_PROXY_HOSTS = new Set([
-  "raw.githubusercontent.com",
-  "github.com",
-  "api.github.com",
-  "objects.githubusercontent.com",
-  "codeload.github.com",
-]);
-
-function preferProxyHost(url) {
+// GitHub 系域名直连在部分网络下会被黑洞（挂满整个超时）：只要配了代理，GitHub 流量统一只走代理。
+function isGithubHost(url) {
   try {
-    return PREFER_PROXY_HOSTS.has(new URL(String(url)).hostname);
+    const host = new URL(String(url)).hostname.toLowerCase();
+    return host === "github.com" || host.endsWith(".github.com") || host.endsWith("githubusercontent.com");
   } catch {
     return false;
   }
 }
 
 /**
- * 拉取远程地址：普通站点先直连、失败或非 2xx 再走代理；GitHub 系域名配了代理时改为代理优先。
+ * 拉取远程地址：普通站点先直连、失败或非 2xx 再走代理；
+ * GitHub 系域名（更新/同步/图标）配了代理时只走代理，不再尝试直连。
  * 返回带 status / text() 的响应对象；全部通道失败时抛错。
  */
 export async function fetchRemote(url, options = {}) {
   const { timeout = 20000, maxBytes = 2 * 1024 * 1024, proxy = "", headers = {} } = options;
-  const lanes = [...(proxy ? (preferProxyHost(url) ? [proxy, ""] : ["", proxy]) : [""])];
+  const lanes = [...(proxy ? (isGithubHost(url) ? [proxy] : ["", proxy]) : [""])];
   let last = null;
   for (const lane of lanes) {
     try {

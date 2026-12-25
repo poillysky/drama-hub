@@ -41,7 +41,8 @@ function cacheFile(id, iconUrl) {
 async function fetchRemote(iconUrl) {
   const proxy = globalProxy();
   let lastError = null;
-  for (const viaProxy of proxy ? ["", proxy] : [""]) {
+  // 图标地址均为 GitHub：配了代理就统一只走代理，避免直连被黑洞卡满超时。
+  for (const viaProxy of proxy ? [proxy] : [""]) {
     try {
       const res = await request(iconUrl, {
         headers: { Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8" },
