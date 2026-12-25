@@ -11,3 +11,4 @@ data/sources/
 data/sources-archive/
 plugins/*.js
 !plugins/.gitkeep
+plugins/index.json
