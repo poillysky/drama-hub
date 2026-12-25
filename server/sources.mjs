@@ -351,8 +351,9 @@ export class SourceRegistry {
 
     const before = item.meta.version;
     const beforeCode = item.code;
-    // 更新源文件也按该源自己的代理开关走，与列表/详情/播放保持一致。
-    const fetched = await fetchSourceCode(url, { proxy: this.proxyUrlFor(id) });
+    // 更新地址多在 GitHub：下载更新走全局代理（GitHub 系域名代理优先），
+    // 不受「该源业务流量是否走代理」开关影响，避免按源直连时被黑洞卡满 20s 超时。
+    const fetched = await fetchSourceCode(url, { proxy: globalProxy() });
     if (fetched.status < 200 || fetched.status >= 300) {
       throw fail("UPSTREAM", `下载源失败: HTTP ${fetched.status}`);
     }
