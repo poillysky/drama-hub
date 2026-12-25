@@ -4,7 +4,7 @@ import { parseMeta, validateMeta, SourceRuntime } from "./kernel/sandbox/runtime
 import { HealthBook } from "./kernel/health.mjs";
 import { fail } from "./kernel/errors.mjs";
 import { readJson, writeJson } from "./kernel/store.mjs";
-import { requestVia } from "./kernel/http.mjs";
+import { fetchRemote, fetchRepoText as fetchRepoTxt, listRepoFiles, mapPool } from "./kernel/repolist.mjs";
 import { pickProxy } from "./kernel/proxy.mjs";
 import { getSettings } from "./kernel/settings.mjs";
 
@@ -50,12 +50,20 @@ export class SourceRegistry {
     this.state = { disabled: [], urls: {}, proxy: {} };
   }
 
-  async scan() {
-    await this.book.load();
+  /** 读取持久化状态（sources.json）；扫描与仓库同步都基于它，不能直接写默认值覆盖。 */
+  async loadState() {
     this.state = await readJson(this.stateFile, { disabled: [], urls: {}, proxy: {} });
     if (!Array.isArray(this.state.disabled)) this.state.disabled = [];
     if (!this.state.urls || typeof this.state.urls !== "object") this.state.urls = {};
     if (!this.state.proxy || typeof this.state.proxy !== "object") this.state.proxy = {};
+    this.state.repo = this.state.repo && typeof this.state.repo === "object" && Array.isArray(this.state.repo.ids)
+      ? this.state.repo
+      : { ids: [] };
+  }
+
+  async scan() {
+    await this.book.load();
+    await this.loadState();
 
     const next = new Map();
     const seen = new Set();
@@ -93,6 +101,7 @@ export class SourceRegistry {
           file,
           meta,
           builtin,
+          methods: collectMethods(code),
           runtime: old && old.runtime ? old.runtime : null,
         });
       }
@@ -106,31 +115,117 @@ export class SourceRegistry {
     return this.list();
   }
 
+  /**
+   * 从配置的源仓库同步源文件（项目本体不内置任何源，只做壳）。
+   *
+   * - 仓库地址：环境变量 SOURCE_REPO 优先，其次 settings.sources.repo；
+   *   支持 GitHub 仓库目录地址或一个 JSON 清单地址；
+   * - 拉取失败/校验失败时保留本地已有缓存，不回滚已同步的源；
+   * - 只清理上次由仓库下发、本轮仓库已移除的源，用户手动导入的源不受影响。
+   */
+  async syncRepo() {
+    const repo = repoUrl();
+    if (!repo) return { ok: true, skipped: true, total: 0, written: 0, removed: 0, failed: 0 };
+    await this.loadState();
+    let files;
+    try {
+      files = await listRepoFiles(repo, { proxy: globalProxy() });
+    } catch (error) {
+      return {
+        ok: false,
+        skipped: false,
+        error: String((error && error.message) || error),
+        total: 0,
+        written: 0,
+        removed: 0,
+        failed: 0,
+      };
+    }
+    await fs.mkdir(this.userDir, { recursive: true });
+    const managed = new Set();
+    let written = 0;
+    let failed = 0;
+    const keepExisting = async (id) => {
+      if (!/^[\w.\-]{1,64}$/.test(id)) return;
+      const exists = await fs.stat(path.join(this.userDir, id + ".js")).then(() => true, () => false);
+      if (exists) managed.add(id);
+    };
+    await mapPool(files, 4, async (file) => {
+      const name = path.basename(String(file.name || ""));
+      const fallbackId = name.replace(/\.js$/i, "");
+      let code;
+      try {
+        code = await fetchRepoText(file.url);
+      } catch (error) {
+        failed += 1;
+        console.warn(`[sources] 拉取仓库源 ${name} 失败: ${String((error && error.message) || error)}`);
+        await keepExisting(fallbackId);
+        return;
+      }
+      const { meta, problems } = validateMeta(code);
+      if (problems.length) {
+        failed += 1;
+        console.warn(`[sources] 仓库源 ${name} 无效: ${problems.join("; ")}`);
+        await keepExisting(fallbackId);
+        return;
+      }
+      const target = path.join(this.userDir, meta.id + ".js");
+      const old = await fs.readFile(target, "utf8").catch(() => null);
+      if (old !== code) {
+        await fs.writeFile(target, code, "utf8");
+        written += 1;
+      }
+      // 单源「更新」按钮也回源到同一个仓库地址。
+      if (this.state.urls[meta.id] !== file.url) this.state.urls[meta.id] = file.url;
+      managed.add(meta.id);
+    });
+    const previous = Array.isArray(this.state.repo && this.state.repo.ids) ? this.state.repo.ids : [];
+    let removed = 0;
+    for (const id of previous) {
+      if (typeof id !== "string" || managed.has(id)) continue;
+      await fs.unlink(path.join(this.userDir, id + ".js")).catch(() => {});
+      delete this.state.urls[id];
+      removed += 1;
+    }
+    this.state.repo = { url: repo, ids: Array.from(managed), syncedAt: Date.now() };
+    await writeJson(this.stateFile, this.state);
+    return { ok: true, skipped: false, total: managed.size, written, removed, failed };
+  }
+
   list({ tier, includeDisabled = true } = {}) {
     const out = [];
     for (const item of this.items.values()) {
       if (tier && item.meta.tier !== tier) continue;
-      const enabled = !this.state.disabled.includes(item.id);
-      if (!includeDisabled && !enabled) continue;
-      out.push({
-        id: item.id,
-        name: item.meta.name,
-        tier: item.meta.tier,
-        content: item.meta.content,
-        version: item.meta.version,
-        description: item.meta.description,
-        builtin: item.builtin,
-        noDirect: item.meta.noDirect,
-        icon: item.meta.icon || "",
-        updateUrl: this.updateUrlOf(item),
-        // proxyEnabled：该源是否被允许走代理；proxy：最终实际使用的代理地址（空串=直连）。
-        proxyEnabled: this.proxyAllowed(item.id),
-        proxy: this.proxyUrlFor(item.id),
-        enabled,
-        health: this.book.state(item.id),
-      });
+      if (!includeDisabled && this.state.disabled.includes(item.id)) continue;
+      out.push(this.rowOf(item));
     }
     return out;
+  }
+
+  /** 单个源对外的行数据；找不到返回 null。避免为了取一行而构建整个 list。 */
+  row(id) {
+    const item = this.items.get(id);
+    return item ? this.rowOf(item) : null;
+  }
+
+  rowOf(item) {
+    return {
+      id: item.id,
+      name: item.meta.name,
+      tier: item.meta.tier,
+      content: item.meta.content,
+      version: item.meta.version,
+      description: item.meta.description,
+      builtin: item.builtin,
+      noDirect: item.meta.noDirect,
+      icon: item.meta.icon || "",
+      updateUrl: this.updateUrlOf(item),
+      // proxyEnabled：该源是否被允许走代理；proxy：最终实际使用的代理地址（空串=直连）。
+      proxyEnabled: this.proxyAllowed(item.id),
+      proxy: this.proxyUrlFor(item.id),
+      enabled: !this.state.disabled.includes(item.id),
+      health: this.book.state(item.id),
+    };
   }
 
   /** 更新地址优先级：导入时记录的 URL > 源内声明的 meta.updateUrl。 */
@@ -191,7 +286,7 @@ export class SourceRegistry {
       const minutes = Math.max(1, Math.ceil((health.until - Date.now()) / 60000));
       throw fail("UPSTREAM_COOLDOWN", `源冷却中（${item.meta.name}，约 ${minutes} 分钟后重试）`);
     }
-    if (!hasMethod(item.code, method)) {
+    if (!item.methods.has(method)) {
       throw fail("BAD_METHOD", `源 ${item.meta.name} 不支持 ${method}`);
     }
     const started = Date.now();
@@ -298,28 +393,36 @@ export class SourceRegistry {
   }
 }
 
-function hasMethod(code, method) {
-  return new RegExp("\\b" + method + "\\s*[:(]").test(code);
+const METHOD_PATTERN = /\b(home|category|detail|search|play|init)\s*[:(]/g;
+
+/** 扫描阶段一次算好源支持的方法集合，调用时不再对整份源码跑正则。 */
+function collectMethods(code) {
+  const methods = new Set();
+  for (const match of String(code).matchAll(METHOD_PATTERN)) methods.add(match[1]);
+  return methods;
 }
 
 /**
- * 拉取源文件：先直连，失败或非 2xx 时若配了出站代理再走一次代理。
- * 添加与更新共用，保证「填链接」和「更新」两条路径行为一致。
+ * 拉取源文件：普通站点先直连、失败或非 2xx 时若配了出站代理再走一次代理；
+ * GitHub 系域名配了代理时改为代理优先。添加与更新共用同一条路径。
  */
 export async function fetchSourceCode(url, options = {}) {
-  const { timeout = 20000, maxBytes = 2 * 1024 * 1024, proxy = globalProxy() } = options;
-  let direct = null;
-  try {
-    direct = await requestVia(url, { timeout, maxBytes });
-    if (direct.status >= 200 && direct.status < 300) return direct;
-  } catch {
-    direct = null;
-  }
-  if (proxy) {
-    const viaProxy = await requestVia(url, { timeout, maxBytes }, proxy);
-    if (viaProxy.status >= 200 && viaProxy.status < 300) return viaProxy;
-    return viaProxy;
-  }
-  if (direct) return direct;
-  throw fail("UPSTREAM", "下载源失败：网络不可达");
+  return fetchRemote(url, {
+    timeout: options.timeout,
+    maxBytes: options.maxBytes,
+    proxy: options.proxy === undefined ? globalProxy() : options.proxy,
+    headers: options.headers,
+  });
+}
+
+/** 源仓库地址：环境变量 SOURCE_REPO 优先，其次 settings.sources.repo。 */
+function repoUrl() {
+  const env = String(process.env.SOURCE_REPO || "").trim();
+  if (env) return env;
+  const settings = getSettings();
+  return String((settings.sources && settings.sources.repo) || "").trim();
+}
+
+function fetchRepoText(url, headers = {}) {
+  return fetchRepoTxt(url, { proxy: globalProxy(), headers });
 }

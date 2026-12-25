@@ -14,7 +14,7 @@ const AES_IV = "97b60394abc2fbe1";
 const ALLOWED_SUFFIX = ".bnghgs.cn";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 const MAX_BYTES = 8 * 1024 * 1024;
-const CACHE_MAX_BYTES = 96 * 1024 * 1024;
+const CACHE_MAX_BYTES = 32 * 1024 * 1024;
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 const cache = new Map();

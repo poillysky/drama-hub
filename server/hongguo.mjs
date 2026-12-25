@@ -296,8 +296,11 @@ function shiftChunkOffsets(box, data, delta) {
   if (box.children) for (const child of box.children) shiftChunkOffsets(child, data, delta);
 }
 
-/** 输入加密 mp4，返回明文 mp4（原地改样本，再重建 moov）。 */
-export function decryptMp4(data, key) {
+/**
+ * 输入加密 mp4，返回明文 mp4 的分片（原地改样本，再重建 moov）。
+ * 调用方按分片顺序写盘即可，不必把整片拼成一块连续大 Buffer（1080P 单片可达数十 MB）。
+ */
+export function decryptMp4Parts(data, key) {
   const total = data.length;
   const top = parseBoxes(data, 0, total);
   const moov = top.find((box) => box.typ === "moov");
@@ -402,7 +405,12 @@ export function decryptMp4(data, key) {
     parts.push(typ === "moov" ? finalMoov : data.subarray(off, off + size));
     off += size;
   }
-  return Buffer.concat(parts);
+  return parts;
+}
+
+/** 兼容旧调用：返回整片连续 Buffer。 */
+export function decryptMp4(data, key) {
+  return Buffer.concat(decryptMp4Parts(data, key));
 }
 
 /* ---------------- 下载 / 缓存 ---------------- */
@@ -467,15 +475,26 @@ async function buildPlain(proxy, vid, row) {
   }
 
   const key = deriveKey(enc.spade_a);
-  const plain = decryptMp4(Buffer.from(res.body), key);
+  // res.body 是本请求独占的 Buffer，解密只原地改样本；明文按 box 分片直接写盘，
+  // 峰值内存从「输入 + 拼接结果」两份整片降到一份。
+  const parts = decryptMp4Parts(res.body, key);
+  const size = parts.reduce((sum, part) => sum + part.length, 0);
 
   const dst = path.join(CACHE_DIR, vid + "-" + tier + ".mp4");
   await fs.mkdir(CACHE_DIR, { recursive: true });
   const tmp = dst + "." + process.pid + ".tmp";
-  await fs.writeFile(tmp, plain);
+  const handle = await fs.open(tmp, "w");
+  try {
+    for (const part of parts) await handle.write(part);
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await fs.unlink(tmp).catch(() => {});
+    throw error;
+  }
+  await handle.close();
   await fs.rename(tmp, dst);
   await trimCache();
-  return { path: dst, tier, size: plain.length };
+  return { path: dst, tier, size };
 }
 
 /** 确保某集某档位的明文已就绪；同集并发只跑一次。 */

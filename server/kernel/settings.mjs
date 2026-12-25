@@ -5,7 +5,7 @@ import { readJson, writeJson } from "./store.mjs";
  * 运行时设置。
  *
  * 落盘 data/settings.json，读时与默认值逐字段合并（缺字段不会导致 undefined）。
- * 五组：playback（播放）/ ui（界面）/ network（缓存与出站）/ proxy（代理）/ sources（源排序与隐藏）。
+ * 六组：playback（播放）/ ui（界面）/ network（缓存与出站）/ proxy（代理）/ sources（源排序与隐藏）/ plugins（插件仓库）。
  *
  * 与 sources.json 的分工：sources.json 存「停用」「是否走代理」这类按源状态，
  * 这里只存用户偏好与全局代理地址，互不覆盖。
@@ -31,8 +31,8 @@ const DEFAULTS = {
   },
   network: {
     segConcurrency: 3,
-    imageCacheMB: 256,
-    segmentCacheMB: 512,
+    imageCacheMB: 64,
+    segmentCacheMB: 128,
     segmentCacheTTLMin: 30,
   },
   proxy: {
@@ -44,6 +44,12 @@ const DEFAULTS = {
   sources: {
     order: [],
     hidden: [],
+    // 源仓库地址（GitHub 目录或 .json 清单）；项目本体不内置源，启动时从此处拉取。
+    repo: "",
+  },
+  plugins: {
+    // 插件仓库地址（GitHub 目录或 .json 清单）；项目本体不内置插件，启动时从此处拉取。
+    repo: "",
   },
 };
 

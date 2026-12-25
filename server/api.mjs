@@ -10,6 +10,7 @@ import { fail, statusOf, publicMessage } from "./kernel/errors.mjs";
 import { getSettings, patchSettings, resetSettings } from "./kernel/settings.mjs";
 import { cacheStats, clearCache, configureCaches } from "./kernel/mediacache.mjs";
 import { setConcurrency, queueState } from "./kernel/segqueue.mjs";
+import { workerPoolStats } from "./kernel/sandbox/runtime.mjs";
 
 const APP_NAME = "聚合短剧";
 const APP_VERSION = "1.0.3";
@@ -38,7 +39,12 @@ export function createApi({ registry, plugins }) {
       }
 
       if (route === "/cache" && req.method === "GET") {
-        return sendJson(res, 200, { cache: cacheStats(), queue: queueState() });
+        return sendJson(res, 200, {
+          cache: cacheStats(),
+          queue: queueState(),
+          workers: workerPoolStats(),
+          memory: memorySnapshot(),
+        });
       }
       if (route === "/cache" && req.method === "POST") {
         const body = await readBody(req);
@@ -48,6 +54,11 @@ export function createApi({ registry, plugins }) {
 
       if (route === "/sources" && req.method === "GET") {
         return sendJson(res, 200, { sources: registry.list() });
+      }
+      if (route === "/sources/sync" && req.method === "POST") {
+        const sync = await registry.syncRepo();
+        if (sync.ok && !sync.skipped) await registry.scan();
+        return sendJson(res, 200, { sync, sources: registry.list() });
       }
       if (route === "/sources" && req.method === "POST") {
         const body = await readBody(req);
@@ -66,6 +77,11 @@ export function createApi({ registry, plugins }) {
       if (route === "/plugins" && req.method === "GET") {
         return sendJson(res, 200, { plugins: plugins.list() });
       }
+      if (route === "/plugins/sync" && req.method === "POST") {
+        const sync = await plugins.syncRepo();
+        if (sync.ok && !sync.skipped) await plugins.scan();
+        return sendJson(res, 200, { sync, plugins: plugins.list() });
+      }
       if (route === "/plugins" && req.method === "POST") {
         const body = await readBody(req);
         const code = String(body.code || "");
@@ -79,13 +95,18 @@ export function createApi({ registry, plugins }) {
         if (!/^[\w.\-]+$/.test(id)) throw fail("BAD_INPUT", "插件名只能用字母、数字、下划线、点、横线");
         return sendJson(res, 200, { plugin: await plugins.install(id, code, name) });
       }
-      const pluginAction = /^\/plugins\/([\w.\-]+)\/(enable|reload|key)$/.exec(route);
+      const pluginAction = /^\/plugins\/([\w.\-]+)\/(enable|reload|key|update)$/.exec(route);
       if (pluginAction && req.method === "POST") {
         const id = pluginAction[1];
         if (pluginAction[2] === "reload") {
           const row = await plugins.reload(id);
           if (!row) throw fail("NOT_FOUND", "插件不存在: " + id);
           return sendJson(res, 200, { plugin: row });
+        }
+        if (pluginAction[2] === "update") {
+          const result = await plugins.update(id);
+          if (!result) throw fail("NOT_FOUND", "插件不存在: " + id);
+          return sendJson(res, 200, result);
         }
         const body = await readBody(req);
         if (pluginAction[2] === "key") {
@@ -277,7 +298,7 @@ function applyRuntimeSettings(settings) {
 }
 
 function sourceOf(registry, id) {
-  const row = registry.list().find((item) => item.id === id);
+  const row = registry.row(id);
   if (!row) throw fail("NOT_FOUND", "源不存在: " + id);
   return row;
 }
@@ -560,6 +581,18 @@ function guardPrivate(req, tier) {
   if (!PRIVATE_CODE || tier !== "private") return;
   const sent = String(req.headers["x-access-code"] || "");
   if (sent !== PRIVATE_CODE) throw fail("UNAUTHORIZED", "私密区访问码不正确");
+}
+
+function memorySnapshot() {
+  const usage = process.memoryUsage();
+  const mb = (value) => Math.round(value / 1048576);
+  return {
+    rssMB: mb(usage.rss),
+    heapUsedMB: mb(usage.heapUsed),
+    heapTotalMB: mb(usage.heapTotal),
+    externalMB: mb(usage.external),
+    arrayBuffersMB: mb(usage.arrayBuffers),
+  };
 }
 
 function requireParam(url, name) {

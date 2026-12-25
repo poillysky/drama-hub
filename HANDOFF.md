@@ -32,7 +32,19 @@ PORT=8795 OUTBOUND_PROXY=http://127.0.0.1:7897 node server/index.mjs
 注意：本机同时残留 `8787` / `8788` / `8791` 三份旧进程。重启前若端口占用，用
 `lsof -nP -iTCP:8795 -sTCP:LISTEN -t | xargs -r kill` 清掉监听者再起。
 
-启动日志（当前状态，内置源已全部下架，只保留用户导入的源）：
+项目本体不内置任何源（`data/sources/`、`data/sources-archive/` 已从仓库移除并 gitignore），只做壳：
+启动时 `registry.syncRepo()` 从配置的源仓库拉取源文件到 `data/sources/`，再 `scan()` 加载。
+- 仓库配置：`SOURCE_REPO` 环境变量优先，其次 `data/settings.json` 的 `sources.repo`（当前指向 `https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources`）。
+- 支持地址：GitHub 仓库目录（raw 目录地址或 `github.com/<owner>/<repo>[/tree/<branch>/<dir>]`）或 `.json` 清单（元素可为文件名、URL 或 `{url,name}`）。
+- 目录发现顺序：目录内 `index.json` 清单 → jsDelivr flat 列表（免 GitHub API 限流）→ GitHub contents API（可用 `GITHUB_TOKEN` 提额）。
+- 拉取失败保留本地缓存；只清理「上次仓库下发、本轮仓库已移除」的源，用户手动导入的源不受影响；同步会把 `state.urls[id]` 绑定到仓库地址，单源「更新」也回源同一仓库。
+
+插件同理不内置（`plugins/*.js` 已 gitignore）：启动时 `plugins.syncRepo()` 从 `PLUGIN_REPO` / `settings.plugins.repo`（当前为 `https://raw.githubusercontent.com/poillysky/drama-hub/main/plugins`）拉取单文件插件到 `plugins/`。
+- 下载后先写临时 `.mjs` import 校验能否导出 `fetch`，失败保留本地旧文件；只清理上次仓库下发、本轮仓库已移除的托管插件，用户上传的插件保留。
+- 列表接口每行带 `updateUrl`，`POST /api/plugins/:id/update` 回源更新并热替换（失败由 `install` 回滚旧版本）；`POST /api/plugins/sync` 手动全量同步。
+- 源与插件共用 `server/kernel/repolist.mjs`（GitHub 目录发现并行探测 index.json 与 jsDelivr，文件下载有界并发 4）。
+
+启动日志（当前状态）：
 
 ```text
 [drama-hub] 已加载 0 个源：
@@ -257,7 +269,7 @@ search  7 源关键词「逆袭」全部有结果（含河马）
 
 **内置源如何更新**：内置源文件在仓库内只读，更新时写入 `data/sources/<id>.js`。`scan()` 先扫用户目录再扫内置目录，同 id 时用户副本优先，因此更新后无需改动仓库文件，删除该用户副本即可回退到内置版本。
 
-**拉取策略**：`fetchSourceCode()` 先直连，失败或非 2xx 且配置了 `OUTBOUND_PROXY` 时再走代理，导入与更新共用同一条路径。
+**拉取策略**：`fetchSourceCode()` 普通站点先直连、失败或非 2xx 且配置了 `OUTBOUND_PROXY` 时再走代理；GitHub 系域名（raw/github/api）直连易被黑洞，配了代理时改为代理优先，导入、更新与仓库同步共用同一条路径。
 
 已知缺口：6 个内置源的 `updateUrl` 指向尚未创建的 GitHub 仓库，点击更新会返回 `UPSTREAM 下载源失败`。
 
@@ -271,6 +283,9 @@ search  7 源关键词「逆袭」全部有结果（含河马）
 - 默认资源限制：old space 64 MB、young space 16 MB、stack 4 MB。
 - 调用默认超时 40 秒，VM 单次同步执行限制 5 秒。
 - 模块级状态在 Worker 存续期间保留，因此源可以缓存镜像、会话和详情。
+- 空闲回收：worker 无在途调用后空闲 10 分钟自动 terminate（`SOURCE_WORKER_IDLE_MS` 可调，最小 30s），下次调用按需重建并重新 `init`，避免按已启用源数量常驻多个 isolate 吃内存。
+- 并发上限：同时存活 worker 默认 4 个（`SOURCE_WORKER_MAX_LIVE`），超出按最近最少使用淘汰空闲 worker（有在途调用的不淘汰）。
+- 零拷贝桥接：主线程回传源 `fetch()` 响应时只保留一份原始字节，能独占 ArrayBuffer 时随 `postMessage` transfer 给 worker；文本/JSON 由 worker 按需解码，`res.body`、`text()`、`json()`、`arrayBuffer()` 共享同一份字节。
 
 本轮新增标准 WebCrypto 能力：
 
@@ -342,11 +357,12 @@ search  7 源关键词「逆袭」全部有结果（含河马）
 
 | 模块 | 作用 |
 | --- | --- |
-| `kernel/mediacache.mjs` | 两个 LRU：封面 600 条 / 256MB / 6h / 单张 1MB；分片 240 条 / 512MB / 30min / 单片 8MB |
+| `kernel/mediacache.mjs` | 两个 LRU：封面 600 条 / 64MB / 6h / 单张 1MB；分片 240 条 / 128MB / 30min / 单片 8MB（1GB 容器内总缓存预算控制在 192MB） |
 | `kernel/segqueue.mjs` | 分片并发信号量（1..8，默认 3）、同 URL 合并（`flights`）、预热不排队 |
 | `kernel/m3u8ad.mjs` | 三层广告过滤 + 从清单里提取预热目标 |
 
 - 缓存淘汰按「条目数 + 总字节」双上限，命中后移到队尾维持 LRU。
+- `GET /api/cache` 同时返回缓存/队列、`workers`（存活/上限/空闲回收时长）与 `memory`（rss、heapUsed、heapTotal、external、arrayBuffers，单位 MB）；设置页缓存卡片直接展示进程内存与存活源 worker。
 - 封面响应带 `x-cache: HIT|MISS`，便于用 curl 直接判断命中。
 - `isCacheableSegment()` 只看 URL 的 `pathname` 后缀和 content-type，**不因为带签名 query 就放弃缓存**。
 - 分片预热：拉完清单后取前 `prefetchCount` 个分片，第一片同步等（6s 截止），其余按 150ms 间隔 `queue:false` 入队——没有空位就直接放弃，让位给正在播放的请求。
@@ -396,7 +412,7 @@ sources   order[] / hidden[]
 - 宿主补的三件套（CF 专有、Node 没有的）：
   | 能力 | 实现 |
   | --- | --- |
-  | `caches.default` | `MemoryCache`：内存 LRU 200 条，按响应 `cache-control: max-age` 计 TTL，缺省 1800s |
+  | `caches.default` | `MemoryCache`：内存 LRU 200 条 + 总量 64MB + 单条 8MB 上限，按响应 `cache-control: max-age` 计 TTL，缺省 1800s |
   | `env.HG_KV` | `KvStore`：落盘 `data/plugins/<id>.kv.json`，支持 `expirationTtl`，300ms 合并写 |
   | `ctx.waitUntil` | 收集 Promise，响应发出后继续跑，失败只记日志（对应 WorkerA 的下一窗预热） |
 - `env.RELAY_KEY` 由 `data/plugins.json` 的 `keys.<id>` 注入，**改 KEY 不用改插件源码**；留空时插件回退到自己的默认 `SERVICE_KEY`。
@@ -742,6 +758,7 @@ GET    /api/cache                   返回 { cache: { image, segment }, queue }
 POST   /api/cache                   body {"which":"image"|"segment"|"all"}
 GET    /api/sources
 POST   /api/sources                 body {"url":"https://..."} 从链接导入；或 {"code":"..."} 导入文件内容
+POST   /api/sources/sync            立即从配置的源仓库同步并重扫，返回 { sync, sources }
 DELETE /api/sources/:id             删除用户源
 POST   /api/sources/:id/enable      启停源；启用时重置健康度
 POST   /api/sources/:id/proxy       按源开关代理，body {"enabled":false} 表示该源直连
@@ -760,8 +777,10 @@ GET    /api/stream?t=...&u=...
 GET    /api/hg/stream?vid=<分集vid>&tier=<可选>   红果加密流：宿主解密后按 Range 回吐（GET/HEAD）
 POST   /api/hg/reset?vid=<分集vid>                重置该集降级：清 worker 缓存 + 明文缓存
 GET    /api/cover?t=...&u=...        封面代理，响应带 x-cache: HIT|MISS
-GET    /api/plugins                  返回 { plugins: [{ id, enabled, loaded, error, key, mount }] }
+GET    /api/plugins                  返回 { plugins: [{ id, enabled, loaded, error, key, updateUrl, mount }] }
 POST   /api/plugins                  页面上传/覆盖插件，body {"id":"worker-a","code":"..."}
+POST   /api/plugins/sync             立即从配置的插件仓库同步并重扫
+POST   /api/plugins/:id/update       按该插件绑定的仓库地址拉取新版本并热替换
 POST   /api/plugins/:id/enable       启停插件，body {"enabled":false}
 POST   /api/plugins/:id/reload       重新读盘加载最新插件文件，不用重启进程
 GET    /plugin/<id>/<path>           插件直通，<path> 原样交给插件

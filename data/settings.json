@@ -18,8 +18,8 @@
   },
   "network": {
     "segConcurrency": 3,
-    "imageCacheMB": 256,
-    "segmentCacheMB": 512,
+    "imageCacheMB": 64,
+    "segmentCacheMB": 128,
     "segmentCacheTTLMin": 30
   },
   "proxy": {
@@ -35,6 +35,10 @@
       "huangguoai",
       "yeguo"
     ],
-    "hidden": []
+    "hidden": [],
+    "repo": "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources"
+  },
+  "plugins": {
+    "repo": "https://raw.githubusercontent.com/poillysky/drama-hub/main/plugins"
   }
 }

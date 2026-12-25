@@ -27,7 +27,32 @@ const WORKER_LOAD_TIMEOUT = 45000;
 const WORKER_OLD_MB = Math.max(32, Number(process.env.SOURCE_WORKER_MAX_OLD_MB) || 64);
 const WORKER_YOUNG_MB = Math.max(8, Number(process.env.SOURCE_WORKER_MAX_YOUNG_MB) || 16);
 const WORKER_STACK_MB = Math.max(2, Number(process.env.SOURCE_WORKER_STACK_MB) || 4);
+// 空闲回收：worker 是独立 isolate，常驻会按已启用源数量累加内存；空闲后释放，下次调用按需重建。
+const WORKER_IDLE_MS = Math.max(30000, Number(process.env.SOURCE_WORKER_IDLE_MS) || 10 * 60 * 1000);
+// 同时存活的源 worker 上限：/api/home 会并行唤醒全部启用源，不设上限会按源数量线性放大常驻内存。
+const MAX_LIVE_WORKERS = Math.max(1, Number(process.env.SOURCE_WORKER_MAX_LIVE) || 4);
 const WORKER_URL = new URL("./worker.mjs", import.meta.url);
+
+const liveRuntimes = new Set();
+
+function trimLiveWorkers() {
+  if (liveRuntimes.size <= MAX_LIVE_WORKERS) return;
+  const evictable = [];
+  for (const rt of liveRuntimes) {
+    if (rt.disposed || !rt.worker || rt.readyState !== "ready" || rt.pendingCalls.size > 0 || rt.activeCalls > 0) continue;
+    evictable.push(rt);
+  }
+  evictable.sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+  for (const rt of evictable) {
+    if (liveRuntimes.size <= MAX_LIVE_WORKERS) break;
+    rt.terminateWorker();
+  }
+}
+
+/** 供 /api/cache 观测源 worker 池状态。 */
+export function workerPoolStats() {
+  return { live: liveRuntimes.size, maxLive: MAX_LIVE_WORKERS, idleMs: WORKER_IDLE_MS };
+}
 
 export function parseMeta(code) {
   const id = RE_ID.exec(code);
@@ -87,7 +112,7 @@ async function performFetch(payload, proxy = "") {
     try { response.discard(); } catch {}
     throw fail("TOO_BIG", "源脚本请求的响应超过 32MB 上限");
   }
-  const buffer = Buffer.from(await response.arrayBuffer());
+  const buffer = await response.bytes();
   if (buffer.length > MAX_FETCH_BYTES) throw fail("TOO_BIG", "源脚本请求的响应超过 32MB 上限");
   const headers = {};
   response.headers.forEach((value, key) => { headers[key] = value; });
@@ -96,13 +121,17 @@ async function performFetch(payload, proxy = "") {
     const cookies = response.headers.getSetCookie();
     if (cookies && cookies.length) headers["set-cookie"] = cookies.join("\n");
   }
+  // 只回传一份原始字节：能独占底层 ArrayBuffer 时随 postMessage 零拷贝移交 worker，
+  // 文本解码交给 worker 按需做，主线程不再同时保留 text + bytes 两份拷贝。
+  const bytes = buffer.byteOffset === 0 && buffer.byteLength === buffer.buffer.byteLength
+    ? buffer.buffer
+    : buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
   return {
     status: response.status,
     ok: response.ok,
     url: response.url,
     headers: headers,
-    text: buffer.toString("utf8"),
-    bytes: new Uint8Array(buffer),
+    buffer: bytes,
   };
 }
 
@@ -122,6 +151,28 @@ export class SourceRuntime {
     this.callSeq = 0;
     this.logs = [];
     this.disposed = false;
+    this.idleTimer = null;
+    this.lastUsedAt = 0;
+    this.activeCalls = 0;
+  }
+
+  clearIdle() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  /** 无在途调用时启动空闲回收定时器；有调用进来会被 clearIdle 取消。 */
+  scheduleIdle() {
+    this.clearIdle();
+    if (this.disposed || !this.worker || this.pendingCalls.size > 0) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.pendingCalls.size > 0) return;
+      this.terminateWorker();
+    }, WORKER_IDLE_MS);
+    if (typeof this.idleTimer.unref === "function") this.idleTimer.unref();
   }
 
   pushLog(line) {
@@ -131,6 +182,7 @@ export class SourceRuntime {
 
   // 并发安全：同时到达的请求共享同一次装载。
   async ensure() {
+    this.clearIdle();
     if (this.disposed) throw fail("SOURCE_LOAD", "源已释放");
     if (this.readyState === "ready" && this.worker) return;
     if (!this.loading) {
@@ -158,6 +210,7 @@ export class SourceRuntime {
     worker.unref();
     this.worker = worker;
     this.readyState = "starting";
+    liveRuntimes.add(this);
 
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -170,6 +223,8 @@ export class SourceRuntime {
           reject(error);
         } else {
           this.readyState = "ready";
+          this.scheduleIdle();
+          trimLiveWorkers();
           resolve();
         }
       };
@@ -191,13 +246,9 @@ export class SourceRuntime {
             finish(failure);
             return;
           }
-          if (this.worker === worker) {
-            this.worker = null;
-            this.readyState = "dead";
-          }
           this.failPending(failure);
           // 运行期异常后该 isolate 状态不可信，直接回收，避免留下半死进程。
-          try { const pending = worker.terminate(); if (pending && typeof pending.catch === "function") pending.catch(() => {}); } catch {}
+          this.terminateWorker();
           return;
         }
         if (message.type === "fetch") { this.handleFetch(message); return; }
@@ -212,11 +263,8 @@ export class SourceRuntime {
           this.failPending(failure);
           return;
         }
-        // 已就绪后发生错误（含运行期 OOM）：标记不可用并让所有在途调用失败。
-        if (this.worker === worker) {
-          this.worker = null;
-          this.readyState = "dead";
-        }
+        // 已就绪后发生错误（含运行期 OOM）：回收 worker 并让所有在途调用失败。
+        if (this.worker === worker) this.terminateWorker();
         this.failPending(failure);
       });
       worker.on("exit", (code) => {
@@ -225,8 +273,7 @@ export class SourceRuntime {
           return;
         }
         if (this.worker === worker) {
-          this.worker = null;
-          this.readyState = "dead";
+          this.terminateWorker();
           this.failPending(fail("SOURCE_CRASH", "源进程异常退出: " + code));
         }
       });
@@ -238,7 +285,12 @@ export class SourceRuntime {
     const proxy = this.proxyProvider ? this.proxyProvider() || "" : "";
     performFetch(message.payload, proxy).then(
       (result) => {
-        try { if (worker && this.worker === worker) worker.postMessage({ type: "fetch-result", id: message.id, ok: true, result: result }); } catch {}
+        try {
+          if (worker && this.worker === worker) {
+            const transfer = result && result.buffer instanceof ArrayBuffer ? [result.buffer] : [];
+            worker.postMessage({ type: "fetch-result", id: message.id, ok: true, result: result }, transfer);
+          }
+        } catch {}
       },
       (error) => {
         const failure = {
@@ -260,12 +312,28 @@ export class SourceRuntime {
       error.code = (message.error && message.error.code) || "SOURCE_ERROR";
       this.pushLog("[" + pending.method + "] 失败 " + (Date.now() - pending.started) + "ms: " + error.message);
       pending.reject(error);
+      if (this.pendingCalls.size === 0) {
+        this.scheduleIdle();
+        trimLiveWorkers();
+      }
       return;
     }
     this.pushLog("[" + pending.method + "] ok " + (Date.now() - pending.started) + "ms");
+    this.lastUsedAt = Date.now();
     const json = message.json;
-    if (json == null) { pending.resolve(null); return; }
+    if (json == null) {
+      pending.resolve(null);
+      if (this.pendingCalls.size === 0) {
+        this.scheduleIdle();
+        trimLiveWorkers();
+      }
+      return;
+    }
     try { pending.resolve(JSON.parse(json)); } catch { pending.resolve(json); }
+    if (this.pendingCalls.size === 0) {
+      this.scheduleIdle();
+      trimLiveWorkers();
+    }
   }
 
   failPending(error) {
@@ -278,6 +346,8 @@ export class SourceRuntime {
   }
 
   terminateWorker() {
+    this.clearIdle();
+    liveRuntimes.delete(this);
     const worker = this.worker;
     this.worker = null;
     this.readyState = "dead";
@@ -290,32 +360,54 @@ export class SourceRuntime {
   }
 
   async call(method, args = [], timeoutMs = 40000) {
-    await this.ensure();
-    if (!this.worker || this.readyState !== "ready") throw fail("SOURCE_LOAD", "源运行时不可用");
-    const id = ++this.callSeq;
-    const started = Date.now();
-    const worker = this.worker;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingCalls.delete(id);
-        this.pushLog("[" + method + "] 超时 " + (Date.now() - started) + "ms");
-        const error = fail("TIMEOUT", "源响应超时: " + method);
-        // 只有最后一个在途调用超时才回收 worker；否则仅结束当前请求，避免误伤并发调用。
-        if (this.pendingCalls.size === 0) {
-          this.terminateWorker();
-          this.failPending(error);
-        }
-        reject(error);
-      }, timeoutMs);
-      this.pendingCalls.set(id, { resolve: resolve, reject: reject, timer: timer, method: method, started: started });
-      try {
-        worker.postMessage({ type: "invoke", id: id, method: method, args: args });
-      } catch (error) {
-        clearTimeout(timer);
-        this.pendingCalls.delete(id);
-        reject(fail("SOURCE_LOAD", "源运行时不可用: " + String((error && error.message) || error)));
+    this.lastUsedAt = Date.now();
+    this.activeCalls += 1;
+    // 一次调用从 ensure 开始到结果/失败为止都算「活跃」，避免在等待装载的窗口被 worker 池淘汰。
+    const release = () => {
+      this.activeCalls = Math.max(0, this.activeCalls - 1);
+      if (this.activeCalls === 0 && this.pendingCalls.size === 0) {
+        this.scheduleIdle();
+        trimLiveWorkers();
       }
-    });
+    };
+    try {
+      await this.ensure();
+      this.clearIdle();
+      if (!this.worker || this.readyState !== "ready") throw fail("SOURCE_LOAD", "源运行时不可用");
+      const id = ++this.callSeq;
+      const started = Date.now();
+      const worker = this.worker;
+      return await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.pendingCalls.delete(id);
+          this.pushLog("[" + method + "] 超时 " + (Date.now() - started) + "ms");
+          const error = fail("TIMEOUT", "源响应超时: " + method);
+          // 只有最后一个在途调用超时才回收 worker；否则仅结束当前请求，避免误伤并发调用。
+          if (this.pendingCalls.size === 0) {
+            this.terminateWorker();
+            this.failPending(error);
+          }
+          reject(error);
+        }, timeoutMs);
+        this.pendingCalls.set(id, {
+          resolve: (value) => { release(); resolve(value); },
+          reject: (error) => { release(); reject(error); },
+          timer: timer,
+          method: method,
+          started: started,
+        });
+        try {
+          worker.postMessage({ type: "invoke", id: id, method: method, args: args });
+        } catch (error) {
+          clearTimeout(timer);
+          this.pendingCalls.delete(id);
+          reject(fail("SOURCE_LOAD", "源运行时不可用: " + String((error && error.message) || error)));
+        }
+      });
+    } catch (error) {
+      release();
+      throw error;
+    }
   }
 
   dispose() {

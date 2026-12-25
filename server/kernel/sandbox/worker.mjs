@@ -212,8 +212,11 @@ function createBridge(deps) {
         if (input === undefined) return decoderStore.get(this).decode();
         let buffer;
         if (input instanceof ArrayBuffer) buffer = input;
-        else if (ArrayBuffer.isView(input)) buffer = input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength);
-        else throw new TypeError("TextDecoder.decode 参数必须是 ArrayBuffer 或 TypedArray");
+        else if (ArrayBuffer.isView(input)) {
+          buffer = input.byteOffset === 0 && input.byteLength === input.buffer.byteLength
+            ? input.buffer
+            : input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength);
+        } else throw new TypeError("TextDecoder.decode 参数必须是 ArrayBuffer 或 TypedArray");
         return decoderStore.get(this).decode(buffer, options);
       } catch (error) {
         throw new Error(String((error && error.message) || error));
@@ -322,6 +325,12 @@ function createBridge(deps) {
     }
   }
 
+  let sharedDecoder = null;
+  function decodeUtf8(bytes) {
+    if (!sharedDecoder) sharedDecoder = new TextDecoder("utf-8");
+    return sharedDecoder.decode(bytes);
+  }
+
   async function fetch(input, options) {
     options = options || {};
     const rawUrl = typeof input === "string" ? input : String((input && input.url) || input);
@@ -374,8 +383,13 @@ function createBridge(deps) {
       failure.code = aborted ? "TIMEOUT" : "HTTP_0";
       throw failure;
     }
-    const bytes = result && result.bytes ? new Uint8Array(result.bytes) : new Uint8Array(0);
-    const text = String((result && result.text) || "");
+    // 宿主只传一份原始字节（能独占时零拷贝 transfer），文本按需解码，避免主线程重复持有体数据。
+    const bytes = result && result.buffer ? new Uint8Array(result.buffer) : new Uint8Array(0);
+    let text = null;
+    const readText = function () {
+      if (text === null) text = decodeUtf8(bytes);
+      return text;
+    };
     const responseHeaders = {};
     if (result && result.headers) {
       Object.keys(result.headers).forEach(function (key) { responseHeaders[key] = String(result.headers[key]); });
@@ -385,10 +399,10 @@ function createBridge(deps) {
       ok: Boolean(result && result.ok),
       url: String((result && result.url) || rawUrl),
       headers: responseHeaders,
-      body: text,
-      text: async function () { return text; },
+      get body() { return readText(); },
+      text: async function () { return readText(); },
       json: async function () {
-        try { return JSON.parse(text); }
+        try { return JSON.parse(readText()); }
         catch {
           const failure = new Error("源接口返回的不是合法 JSON");
           failure.code = "INVALID_RESPONSE";
@@ -396,6 +410,7 @@ function createBridge(deps) {
         }
       },
       arrayBuffer: async function () {
+        if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) return bytes.buffer;
         return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
       },
     };

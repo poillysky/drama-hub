@@ -1,0 +1,180 @@
+import path from "node:path";
+import { requestVia } from "./http.mjs";
+import { fail } from "./errors.mjs";
+
+/**
+ * 远程仓库拉取：源与插件共用。
+ * 项目本体不内置业务内容，启动时从这里把仓库里的文件同步到本地缓存目录。
+ */
+
+// GitHub 系域名直连在部分网络下会被黑洞（挂满整个超时），配了代理时优先走代理。
+const PREFER_PROXY_HOSTS = new Set([
+  "raw.githubusercontent.com",
+  "github.com",
+  "api.github.com",
+  "objects.githubusercontent.com",
+  "codeload.github.com",
+]);
+
+function preferProxyHost(url) {
+  try {
+    return PREFER_PROXY_HOSTS.has(new URL(String(url)).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 拉取远程地址：普通站点先直连、失败或非 2xx 再走代理；GitHub 系域名配了代理时改为代理优先。
+ * 返回带 status / text() 的响应对象；全部通道失败时抛错。
+ */
+export async function fetchRemote(url, options = {}) {
+  const { timeout = 20000, maxBytes = 2 * 1024 * 1024, proxy = "", headers = {} } = options;
+  const lanes = [...(proxy ? (preferProxyHost(url) ? [proxy, ""] : ["", proxy]) : [""])];
+  let last = null;
+  for (const lane of lanes) {
+    try {
+      const res = lane
+        ? await requestVia(url, { timeout, maxBytes, headers }, lane)
+        : await requestVia(url, { timeout, maxBytes, headers });
+      if (res.status >= 200 && res.status < 300) return res;
+      last = res;
+    } catch (error) {
+      last = error;
+    }
+  }
+  if (last && typeof last === "object" && !(last instanceof Error) && "status" in last) return last;
+  throw last || fail("UPSTREAM", "下载失败：网络不可达");
+}
+
+/** 有界并发映射：仓库同步并行下载多个文件，避免逐个走代理把启动拖慢。 */
+export async function mapPool(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  const size = Math.max(1, Math.min(Number(limit) || 1, items.length || 1));
+  const runners = Array.from({ length: size }, async () => {
+    while (true) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index], index);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+/** 取 2xx 文本，非 2xx 直接抛带状态码的错误。 */
+export async function fetchRepoText(url, options = {}) {
+  const fetched = await fetchRemote(url, {
+    timeout: options.timeout || 20000,
+    maxBytes: options.maxBytes || 2 * 1024 * 1024,
+    proxy: options.proxy || "",
+    headers: options.headers || {},
+  });
+  if (fetched.status < 200 || fetched.status >= 300) throw new Error("HTTP " + fetched.status);
+  return fetched.text();
+}
+
+/** 解析清单：数组，元素可为文件名、相对/绝对 URL 或 { url, file, name }。 */
+function manifestFiles(data, manifestUrl) {
+  const rows = Array.isArray(data) ? data : Array.isArray(data && data.sources) ? data.sources : [];
+  const files = [];
+  for (const row of rows) {
+    const raw = typeof row === "string" ? row : row && typeof row === "object" ? String(row.url || row.file || row.name || "") : "";
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    let absolute;
+    try {
+      absolute = new URL(trimmed, manifestUrl);
+    } catch {
+      continue;
+    }
+    if (!/^https?:$/.test(absolute.protocol)) continue;
+    files.push({ name: path.basename(absolute.pathname), url: absolute.toString() });
+  }
+  return files;
+}
+
+function parseGithubRepoUrl(value) {
+  let parsed;
+  try {
+    parsed = new URL(String(value));
+  } catch {
+    return null;
+  }
+  const parts = parsed.pathname.replace(/^\/+/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  if (parsed.hostname === "raw.githubusercontent.com") {
+    if (parts.length < 4) return null;
+    return { owner: parts[0], repo: parts[1], branch: parts[2], path: parts.slice(3).join("/") };
+  }
+  if (parsed.hostname === "github.com") {
+    if (parts.length < 2) return null;
+    const owner = parts[0];
+    const repo = parts[1].replace(/\.git$/i, "");
+    if (parts[2] === "tree" && parts.length >= 4) {
+      return { owner, repo, branch: parts[3], path: parts.slice(4).join("/") };
+    }
+    return { owner, repo, branch: "main", path: "" };
+  }
+  return null;
+}
+
+/**
+ * 列出仓库目录下的 *.js 文件，按可靠性依次尝试：
+ * 1. `.json` 地址直接按清单解析；
+ * 2. GitHub 仓库目录：目录内 index.json 清单 → jsDelivr 目录列表（不限流）→ GitHub contents API（可配 GITHUB_TOKEN）。
+ *    对应地址：raw.githubusercontent.com/<owner>/<repo>/<branch>/<dir> 或 github.com/<owner>/<repo>[/tree/<branch>/<dir>]。
+ */
+export async function listRepoFiles(repo, options = {}) {
+  const proxy = options.proxy || "";
+  if (/\.json(\?|$)/i.test(repo)) {
+    return manifestFiles(JSON.parse(await fetchRepoText(repo, { proxy })), repo);
+  }
+  const gh = parseGithubRepoUrl(repo);
+  if (!gh) throw fail("BAD_URL", "不支持的仓库地址（支持 GitHub 目录或 .json 清单）");
+  const dir = String(gh.path || "").replace(/^\/+|\/+$/g, "");
+  const rawBase = `https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/${gh.branch}` + (dir ? "/" + dir : "");
+
+  // 1) 目录内 index.json 清单 与 2) jsDelivr 目录列表（免 GitHub API 限流）并行探测，省掉串行等待。
+  const manifestUrl = rawBase + "/index.json";
+  const manifestTask = fetchRepoText(manifestUrl, { proxy })
+    .then((text) => manifestFiles(JSON.parse(text), manifestUrl))
+    .catch(() => []);
+  const flatTask = (() => {
+    const flatUrl = `https://data.jsdelivr.com/v1/package/gh/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}@${encodeURIComponent(gh.branch)}/flat`;
+    const prefix = dir ? `/${dir}/` : "/";
+    return fetchRepoText(flatUrl, { proxy })
+      .then((text) => JSON.parse(text))
+      .then((flat) =>
+        (Array.isArray(flat && flat.files) ? flat.files : [])
+          .map((row) => String((row && row.name) || ""))
+          .filter((name) => name.startsWith(prefix) && !name.slice(prefix.length).includes("/") && /\.js$/i.test(name))
+          .map((name) => ({ name: path.basename(name), url: `${rawBase}/${name.slice(prefix.length)}` })),
+      )
+      .catch(() => []);
+  })();
+  const manifest = await manifestTask;
+  if (manifest.length) return manifest;
+  const flat = await flatTask;
+  if (flat.length) return flat;
+
+  // 3) GitHub contents API（未登录每小时 60 次，可用 GITHUB_TOKEN 提高额度）
+  const headers = { Accept: "application/vnd.github+json" };
+  const token = String(process.env.GITHUB_TOKEN || "").trim();
+  if (token) headers.Authorization = "Bearer " + token;
+  const apiPath = dir ? "/" + dir.split("/").map(encodeURIComponent).join("/") : "";
+  const api = `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/contents${apiPath}?ref=${encodeURIComponent(gh.branch)}`;
+  const rows = JSON.parse(await fetchRepoText(api, { proxy, headers }));
+  if (!Array.isArray(rows)) throw new Error("仓库目录响应异常");
+  const files = [];
+  for (const row of rows) {
+    if (!row || row.type !== "file") continue;
+    const name = String(row.name || "");
+    if (!/\.js$/i.test(name)) continue;
+    const url = String(row.download_url || "");
+    if (!/^https?:\/\//i.test(url)) continue;
+    files.push({ name, url });
+  }
+  return files;
+}

@@ -4,6 +4,10 @@ import { pathToFileURL } from "node:url";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { readJson, writeJson } from "./kernel/store.mjs";
+import { fail } from "./kernel/errors.mjs";
+import { fetchRemote, fetchRepoText as fetchRepoTxt, listRepoFiles, mapPool } from "./kernel/repolist.mjs";
+import { getSettings } from "./kernel/settings.mjs";
+import { globalProxy } from "./sources.mjs";
 
 /**
  * 插件运行时：直接加载 Cloudflare Worker 形态的单文件脚本
@@ -87,8 +91,11 @@ class KvStore {
 
 /** Cache API 兼容层：只覆盖插件实际用到的 match / put / delete。 */
 class MemoryCache {
-  constructor(limit = 200) {
+  constructor(limit = 200, maxBytes = 64 * 1024 * 1024, maxOne = 8 * 1024 * 1024) {
     this.limit = limit;
+    this.maxBytes = maxBytes;
+    this.maxOne = maxOne;
+    this.bytes = 0;
     this.map = new Map();
   }
 
@@ -98,12 +105,19 @@ class MemoryCache {
     return String(req);
   }
 
+  drop(key) {
+    const row = this.map.get(key);
+    if (!row) return;
+    this.map.delete(key);
+    this.bytes -= row.size || 0;
+  }
+
   async match(req) {
     const key = MemoryCache.keyOf(req);
     const row = this.map.get(key);
     if (!row) return null;
     if (row.exp && row.exp <= Date.now()) {
-      this.map.delete(key);
+      this.drop(key);
       return null;
     }
     this.map.delete(key);
@@ -122,14 +136,18 @@ class MemoryCache {
     const maxAge = /max-age=(\d+)/i.exec(cc);
     const ttl = maxAge ? Number(maxAge[1]) : 1800;
     if (ttl <= 0) return;
-    this.map.set(key, { body, headers, status: resp.status, exp: Date.now() + ttl * 1000 });
-    while (this.map.size > this.limit) {
-      this.map.delete(this.map.keys().next().value);
+    // 单条超上限直接放弃缓存；总容量按字节淘汰，避免条目数受限但体积无限增长。
+    if (body.byteLength > this.maxOne) return;
+    this.drop(key);
+    while (this.map.size > 0 && (this.map.size + 1 > this.limit || this.bytes + body.byteLength > this.maxBytes)) {
+      this.drop(this.map.keys().next().value);
     }
+    this.map.set(key, { body, headers, status: resp.status, exp: Date.now() + ttl * 1000, size: body.byteLength });
+    this.bytes += body.byteLength;
   }
 
   async delete(req) {
-    this.map.delete(MemoryCache.keyOf(req));
+    this.drop(MemoryCache.keyOf(req));
   }
 }
 
@@ -139,7 +157,7 @@ export class PluginRegistry {
     this.dataDir = dataDir;
     this.stateFile = path.join(dataDir, "plugins.json");
     this.kvDir = path.join(dataDir, "plugins");
-    this.state = { disabled: [], keys: {}, names: {} };
+    this.state = { disabled: [], keys: {}, names: {}, urls: {}, repo: { ids: [] } };
     this.items = new Map();
     this.cache = new MemoryCache();
     // 热加载序号：同一毫秒内连续上传也能拿到不同的 ESM 查询串。
@@ -150,13 +168,133 @@ export class PluginRegistry {
     }
   }
 
-  async scan() {
+  /** 读取持久化状态（plugins.json）；扫描与仓库同步都基于它，不能直接写默认值覆盖。 */
+  async loadState() {
     const raw = await readJson(this.stateFile, {});
     this.state = {
       disabled: Array.isArray(raw.disabled) ? raw.disabled : [],
       keys: raw.keys && typeof raw.keys === "object" ? raw.keys : {},
       names: raw.names && typeof raw.names === "object" ? raw.names : {},
+      urls: raw.urls && typeof raw.urls === "object" ? raw.urls : {},
+      repo: raw.repo && typeof raw.repo === "object" && Array.isArray(raw.repo.ids) ? raw.repo : { ids: [] },
     };
+  }
+
+  /**
+   * 从配置的插件仓库同步单文件插件（项目本体不内置任何插件）。
+   * 下载后先用临时模块 import 校验能否导出 fetch，失败保留本地旧文件；只清理仓库已移除的托管插件。
+   */
+  async syncRepo() {
+    const repo = pluginRepoUrl();
+    if (!repo) return { ok: true, skipped: true, total: 0, written: 0, removed: 0, failed: 0 };
+    await this.loadState();
+    let files;
+    try {
+      files = await listRepoFiles(repo, { proxy: globalProxy() });
+    } catch (error) {
+      return {
+        ok: false,
+        skipped: false,
+        error: String((error && error.message) || error),
+        total: 0,
+        written: 0,
+        removed: 0,
+        failed: 0,
+      };
+    }
+    await fs.mkdir(this.dir, { recursive: true });
+    const managed = new Set();
+    let written = 0;
+    let failed = 0;
+    const keepExisting = async (id) => {
+      if (!/^[\w.\-]{1,64}$/.test(id)) return;
+      const exists = await fs.stat(path.join(this.dir, id + ".js")).then(() => true, () => false);
+      if (exists) managed.add(id);
+    };
+    await mapPool(files, 4, async (file) => {
+      const name = path.basename(String(file.name || ""));
+      const id = name.replace(/\.js$/i, "");
+      if (!id || !/^[\w.\-]{1,64}$/.test(id)) {
+        failed += 1;
+        console.warn(`[plugins] 仓库插件名不合法，跳过: ${name}`);
+        return;
+      }
+      let code;
+      try {
+        code = await fetchRepoTxt(file.url, { proxy: globalProxy() });
+      } catch (error) {
+        failed += 1;
+        console.warn(`[plugins] 拉取仓库插件 ${name} 失败: ${String((error && error.message) || error)}`);
+        await keepExisting(id);
+        return;
+      }
+      const check = await this.validateCandidate(id, code);
+      if (!check.ok) {
+        failed += 1;
+        console.warn(`[plugins] 仓库插件 ${name} 无效: ${check.error}`);
+        await keepExisting(id);
+        return;
+      }
+      const target = path.join(this.dir, id + ".js");
+      const old = await fs.readFile(target, "utf8").catch(() => null);
+      if (old !== code) {
+        await fs.writeFile(target, code, "utf8");
+        written += 1;
+      }
+      if (this.state.urls[id] !== file.url) this.state.urls[id] = file.url;
+      managed.add(id);
+    });
+    const previous = Array.isArray(this.state.repo && this.state.repo.ids) ? this.state.repo.ids : [];
+    let removed = 0;
+    for (const id of previous) {
+      if (typeof id !== "string" || managed.has(id)) continue;
+      await fs.unlink(path.join(this.dir, id + ".js")).catch(() => {});
+      delete this.state.urls[id];
+      delete this.state.keys[id];
+      delete this.state.names[id];
+      this.state.disabled = this.state.disabled.filter((item) => item !== id);
+      removed += 1;
+    }
+    this.state.repo = { url: repo, ids: Array.from(managed), syncedAt: Date.now() };
+    await writeJson(this.stateFile, this.state);
+    return { ok: true, skipped: false, total: managed.size, written, removed, failed };
+  }
+
+  /** 用带唯一查询串的临时文件 import 一遍，确认插件能正常导出 fetch。 */
+  async validateCandidate(id, code) {
+    const tmp = path.join(this.dir, `.sync-${id}-${process.pid}.mjs`);
+    await fs.writeFile(tmp, code, "utf8");
+    try {
+      const mod = await import(pathToFileURL(tmp).href + "?v=" + Date.now() + "_" + Math.random().toString(36).slice(2));
+      const handler = mod.default || mod;
+      if (!handler || typeof handler.fetch !== "function") {
+        return { ok: false, error: "插件必须导出 default.fetch(request, env, ctx)" };
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error) };
+    } finally {
+      await fs.unlink(tmp).catch(() => {});
+    }
+  }
+
+  /** 按插件绑定的仓库地址拉取新版本并热替换，失败保留旧版本（install 内部已回滚）。 */
+  async update(id) {
+    const item = this.items.get(id);
+    if (!item) return null;
+    const url = String((this.state.urls && this.state.urls[id]) || "").trim();
+    if (!url) throw fail("BAD_INPUT", "该插件未绑定更新地址");
+    const fetched = await fetchRemote(url, { timeout: 20000, maxBytes: 2 * 1024 * 1024, proxy: globalProxy() });
+    if (fetched.status < 200 || fetched.status >= 300) throw fail("UPSTREAM", "下载插件失败：HTTP " + fetched.status);
+    const code = await fetched.text();
+    if (!/export\s+default/.test(code)) throw fail("BAD_INPUT", "插件文件格式不正确（缺少 export default）");
+    const oldCode = await fs.readFile(item.file, "utf8").catch(() => null);
+    const row = await this.install(id, code);
+    return { plugin: row, updated: oldCode !== code && Boolean(row && !row.error) };
+  }
+
+  async scan() {
+    await this.loadState();
 
     let files = [];
     try {
@@ -264,6 +402,7 @@ export class PluginRegistry {
         loaded: item.loaded,
         error: item.error,
         key: String(this.state.keys[item.id] || ""),
+        updateUrl: String((this.state.urls && this.state.urls[item.id]) || ""),
         mount: PREFIX + item.id,
       });
     }
@@ -385,6 +524,14 @@ export class PluginRegistry {
     }
     return true;
   }
+}
+
+/** 插件仓库地址：环境变量 PLUGIN_REPO 优先，其次 settings.plugins.repo。 */
+function pluginRepoUrl() {
+  const env = String(process.env.PLUGIN_REPO || "").trim();
+  if (env) return env;
+  const settings = getSettings();
+  return String((settings.plugins && settings.plugins.repo) || "").trim();
 }
 
 /** Node IncomingMessage → Web Request，路径已剥掉 /plugin/<id> 前缀。 */

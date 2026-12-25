@@ -198,10 +198,13 @@ function wrapResponse(res, url, method, timeoutMs) {
     headers,
     body,
     discard: () => res.resume(),
+    // 原始字节：零拷贝取回 Buffer，供调用方自行解码或转交 worker。
+    bytes: readBuffer,
     text: async () => (await readBuffer()).toString("utf8"),
     json: async () => JSON.parse((await readBuffer()).toString("utf8")),
     arrayBuffer: async () => {
       const buffer = await readBuffer();
+      if (buffer.byteOffset === 0 && buffer.byteLength === buffer.buffer.byteLength) return buffer.buffer;
       return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
     },
   };

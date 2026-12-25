@@ -12,6 +12,10 @@ services:
       TZ: Asia/Shanghai
       PORT: "8787"
       HOST: "0.0.0.0"
+      # 源仓库地址（GitHub 目录或 .json 清单）；留空则读取 data/settings.json 的 sources.repo
+      SOURCE_REPO: "${SOURCE_REPO:-}"
+      # 插件仓库地址；留空则读取 data/settings.json 的 plugins.repo
+      PLUGIN_REPO: "${PLUGIN_REPO:-}"
     volumes:
       - ./data:/app/data
       - ./plugins:/app/plugins

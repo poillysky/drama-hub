@@ -65,10 +65,9 @@ async function serveStatic(req, res, url) {
     res.writeHead(403);
     return res.end("forbidden");
   }
-  let body, stat;
+  let stat;
   try {
     stat = await fs.stat(target);
-    body = await fs.readFile(target);
   } catch {
     res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
     return res.end("not found");
@@ -80,12 +79,23 @@ async function serveStatic(req, res, url) {
     etag,
     "last-modified": stat.mtime.toUTCString(),
   };
+  // 命中协商缓存的 304 直接返回，不必把整份静态文件读进内存。
   if (req.headers["if-none-match"] === etag) {
     res.writeHead(304, headers);
     return res.end();
   }
+  if (req.method === "HEAD") {
+    res.writeHead(200, headers);
+    return res.end();
+  }
+  let body;
+  try {
+    body = await fs.readFile(target);
+  } catch {
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+    return res.end("not found");
+  }
   res.writeHead(200, headers);
-  if (req.method === "HEAD") return res.end();
   res.end(body);
 }
 
@@ -94,9 +104,35 @@ const bootSettings = getSettings();
 configureCaches(bootSettings.network);
 setConcurrency(bootSettings.network.segConcurrency);
 
+// 项目本体不内置任何源：启动时先从配置的源仓库拉取到 data/sources，失败则用本地缓存。
+const synced = await registry.syncRepo();
+if (synced.skipped) {
+  console.log("[drama-hub] 未配置源仓库，跳过自动拉取（设置 SOURCE_REPO 或 settings.sources.repo）");
+} else if (!synced.ok) {
+  console.warn(`[drama-hub] 源仓库拉取失败，使用本地缓存: ${synced.error}`);
+} else {
+  console.log(
+    `[drama-hub] 已从源仓库同步 ${synced.total} 个源（写入 ${synced.written}，移除 ${synced.removed}` +
+      (synced.failed ? `，失败 ${synced.failed}` : "") + "）",
+  );
+}
+
 await registry.scan();
 const sources = registry.list();
 console.log(`[drama-hub] 已加载 ${sources.length} 个源：` + sources.map((s) => `${s.name}(${s.tier})`).join(" · "));
+
+// 插件同样不随项目内置：启动时先从配置的插件仓库拉取到 plugins/，失败则用本地缓存。
+const syncedPlugins = await plugins.syncRepo();
+if (syncedPlugins.skipped) {
+  console.log("[drama-hub] 未配置插件仓库，跳过自动拉取（设置 PLUGIN_REPO 或 settings.plugins.repo）");
+} else if (!syncedPlugins.ok) {
+  console.warn(`[drama-hub] 插件仓库拉取失败，使用本地缓存: ${syncedPlugins.error}`);
+} else {
+  console.log(
+    `[drama-hub] 已从插件仓库同步 ${syncedPlugins.total} 个插件（写入 ${syncedPlugins.written}，移除 ${syncedPlugins.removed}` +
+      (syncedPlugins.failed ? `，失败 ${syncedPlugins.failed}` : "") + "）",
+  );
+}
 
 await plugins.scan();
 const pluginRows = plugins.list();

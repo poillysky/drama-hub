@@ -114,14 +114,14 @@ function createLruCache({ maxItems, maxBytes, ttlMs, maxOne }) {
 
 export const imageCache = createLruCache({
   maxItems: 600,
-  maxBytes: 256 * MB,
+  maxBytes: 64 * MB,
   ttlMs: 6 * 60 * 60 * 1000,
   maxOne: 1 * MB,
 });
 
 export const segmentCache = createLruCache({
   maxItems: 240,
-  maxBytes: 512 * MB,
+  maxBytes: 128 * MB,
   ttlMs: 30 * 60 * 1000,
   maxOne: 8 * MB,
 });

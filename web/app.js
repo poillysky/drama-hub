@@ -55,12 +55,12 @@ const state = {
     ui: { theme: "auto", density: "comfortable", showRemarks: true },
     network: {
       segConcurrency: 3,
-      imageCacheMB: 256,
-      segmentCacheMB: 512,
+      imageCacheMB: 64,
+      segmentCacheMB: 128,
       segmentCacheTTLMin: 30,
     },
     proxy: { url: "", enabled: true },
-    sources: { order: [], hidden: [] },
+    sources: { order: [], hidden: [], repo: "" },
   },
 };
 
@@ -2059,6 +2059,8 @@ async function refreshCacheStats(box) {
       ["分片命中率", Math.round(((cache.segment && cache.segment.hitRate) || 0) * 100) + "%"],
       ["在途分片", (data.queue && data.queue.inFlight) || 0],
       ["排队分片", (data.queue && data.queue.waiting) || 0],
+      ["进程内存", data.memory ? data.memory.rssMB + " MB" : "-"],
+      ["存活源 worker", data.workers ? data.workers.live + " / " + data.workers.maxLive : "-"],
     ];
     box.innerHTML = "";
     for (const [key, value] of rows) {
@@ -2089,18 +2091,16 @@ async function clearCache(which, btn) {
 
 /* ---------------- 源管理 ---------------- */
 
-async function renderManage() {
+async function renderManage(options = {}) {
+  const keepScroll = options.keepScroll === true;
+  const scrollY = keepScroll ? window.scrollY : 0;
   state.view = "manage";
   for (const btn of tabbar.querySelectorAll("button[data-view]")) {
     btn.classList.toggle("active", btn.dataset.view === "settings");
   }
-  app.innerHTML = "";
-  const head = el("div", "manage-head");
-  const addBtn = el("button", "primary", "＋ 添加源");
-  addBtn.onclick = openAddSource;
-  head.append(el("h2", "page-title", "源管理"), addBtn);
-  app.append(head);
 
+  // 先取完数据再整体替换：旧实现先清空 app 再等接口，期间页面高度塌陷，
+  // 浏览器会把滚动位置归零，更新/启停等操作后同一个按钮看起来就「换了位置」。
   let rows = [];
   let pluginRows = [];
   try {
@@ -2108,9 +2108,16 @@ async function renderManage() {
     rows = sourceData.sources || [];
     pluginRows = pluginData.plugins || [];
   } catch (error) {
-    app.append(el("div", "hint", error.message));
+    app.replaceChildren(el("div", "hint", error.message));
     return;
   }
+
+  const frag = document.createDocumentFragment();
+  const head = el("div", "manage-head");
+  const addBtn = el("button", "primary", "＋ 添加源");
+  addBtn.onclick = openAddSource;
+  head.append(el("h2", "page-title", "源管理"), addBtn);
+  frag.append(head);
 
   const groups = [
     { tier: "serious", title: "正经源" },
@@ -2127,7 +2134,7 @@ async function renderManage() {
     const table = el("div", "source-list");
     for (const row of list) table.append(renderSourceRow(row, list));
     section.append(table);
-    app.append(section);
+    frag.append(section);
   }
 
   const pluginSection = el("section", "source-group");
@@ -2146,7 +2153,10 @@ async function renderManage() {
     for (const row of pluginRows) table.append(renderPluginRow(row));
     pluginSection.append(table);
   }
-  app.append(pluginSection);
+  frag.append(pluginSection);
+
+  app.replaceChildren(frag);
+  if (keepScroll) window.scrollTo(0, scrollY);
 }
 
 /** 插件行：状态 + 挂载地址 + 重新加载 / 启停。 */
@@ -2178,6 +2188,24 @@ function renderPluginRow(row) {
   item.append(left);
 
   const actions = el("div", "source-actions");
+  if (row.updateUrl) {
+    const update = el("button", "ghost accent", "更新");
+    update.onclick = async () => {
+      update.disabled = true;
+      update.textContent = "更新中…";
+      try {
+        const data = await api(`/plugins/${encodeURIComponent(row.id)}/update`, { method: "POST" });
+        if (data.plugin && data.plugin.error) toast("更新失败：" + data.plugin.error);
+        else toast(data.updated ? `已更新并加载 ${row.id}` : `已是最新版本 ${row.id}`);
+        renderManage({ keepScroll: true });
+      } catch (error) {
+        toast(error.message);
+        update.disabled = false;
+        update.textContent = "更新";
+      }
+    };
+    actions.append(update);
+  }
   const upload = el("button", "ghost", "上传更新");
   upload.onclick = () => openPluginUpload(row);
   const keyBtn = el("button", "ghost", row.key ? "改 KEY" : "设 KEY");
@@ -2192,7 +2220,7 @@ function renderPluginRow(row) {
         body: JSON.stringify({ key: next }),
       });
       toast(next ? "KEY 已保存" : "已恢复默认 KEY");
-      renderManage();
+      renderManage({ keepScroll: true });
     } catch (error) {
       toast(error.message);
     }
@@ -2205,7 +2233,7 @@ function renderPluginRow(row) {
     try {
       const data = await api(`/plugins/${encodeURIComponent(row.id)}/reload`, { method: "POST" });
       toast(data.plugin.error ? "加载失败：" + data.plugin.error : "已重新加载 " + row.id);
-      renderManage();
+      renderManage({ keepScroll: true });
     } catch (error) {
       toast(error.message);
       reload.disabled = false;
@@ -2219,7 +2247,7 @@ function renderPluginRow(row) {
         method: "POST",
         body: JSON.stringify({ enabled: !row.enabled }),
       });
-      renderManage();
+      renderManage({ keepScroll: true });
     } catch (error) {
       toast(error.message);
     }
@@ -2302,7 +2330,7 @@ function openPluginUpload(target) {
         toast("已覆盖并加载 " + (row.name || row.id) + "（内存已替换）");
       }
       overlay.remove();
-      renderManage();
+      renderManage({ keepScroll: true });
     } catch (error) {
       toast(error.message);
       submit.disabled = false;
@@ -2342,7 +2370,7 @@ function reorderTierSources(rowId, tierList, delta) {
   const next = rest.slice(0, insertAt).concat(ids, rest.slice(insertAt));
   saveSettings("sources", { order: next });
   state.browseStale = true;
-  renderManage();
+  renderManage({ keepScroll: true });
 }
 
 function renderSourceRow(row, tierList = []) {
@@ -2396,7 +2424,7 @@ function renderSourceRow(row, tierList = []) {
         method: "POST",
         body: JSON.stringify({ enabled: !row.proxyEnabled }),
       });
-      renderManage();
+      renderManage({ keepScroll: true });
     } catch (error) {
       toast(error.message);
       proxySwitch.disabled = false;
@@ -2420,7 +2448,7 @@ function renderSourceRow(row, tierList = []) {
             : `已是最新版本 v${next.version || "-"}`,
         );
         state.browseStale = true;
-        renderManage();
+        renderManage({ keepScroll: true });
       } catch (error) {
         toast(error.message);
         update.disabled = false;
@@ -2475,7 +2503,7 @@ function renderSourceRow(row, tierList = []) {
     saveSettings("sources", { hidden: Array.from(next) });
     state.browseStale = true;
     toast(next.has(row.id) ? "已在浏览页隐藏" : "已在浏览页显示");
-    renderManage();
+    renderManage({ keepScroll: true });
   };
   menu.append(hideBtn);
 
@@ -2492,7 +2520,7 @@ function renderSourceRow(row, tierList = []) {
         body: JSON.stringify({ enabled: !row.enabled }),
       });
       state.browseStale = true;
-      renderManage();
+      renderManage({ keepScroll: true });
     } catch (error) {
       toast(error.message);
     }
@@ -2506,7 +2534,7 @@ function renderSourceRow(row, tierList = []) {
       try {
         await api(`/sources/${encodeURIComponent(row.id)}`, { method: "DELETE" });
         state.browseStale = true;
-        renderManage();
+        renderManage({ keepScroll: true });
       } catch (error) {
         toast(error.message);
       }
@@ -2529,7 +2557,7 @@ function openAddSource() {
   const done = () => {
     state.browseStale = true;
     overlay.remove();
-    renderManage();
+    renderManage({ keepScroll: true });
   };
   sheet.append(close, renderAddPanel(done));
   overlay.append(sheet);

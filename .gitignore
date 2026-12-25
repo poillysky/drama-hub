@@ -6,3 +6,8 @@ data/health.json
 data/brand-cache/
 data/plugins/
 data/openhongguo-device.json
+# 源与插件运行期从配置的仓库拉取，不随项目内置
+data/sources/
+data/sources-archive/
+plugins/*.js
+!plugins/.gitkeep

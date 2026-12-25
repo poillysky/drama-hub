@@ -14,7 +14,8 @@ RUN mkdir -p /app/data
 ENV NODE_ENV=production \
     PORT=8787 \
     HOST=0.0.0.0 \
-    TZ=Asia/Shanghai
+    TZ=Asia/Shanghai \
+    NODE_OPTIONS=--max-old-space-size=320
 
 EXPOSE 8787
 VOLUME ["/app/data"]
