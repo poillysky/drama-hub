@@ -4,7 +4,7 @@ import { parseMeta, validateMeta, SourceRuntime } from "./kernel/sandbox/runtime
 import { HealthBook } from "./kernel/health.mjs";
 import { fail } from "./kernel/errors.mjs";
 import { readJson, writeJson } from "./kernel/store.mjs";
-import { fetchRemote, fetchRepoText as fetchRepoTxt, listRepoFiles, mapPool, readIfHashMatches } from "./kernel/repolist.mjs";
+import { fetchRemote, fetchRepoFile, fetchRepoText as fetchRepoTxt, listRepoFiles, mapPool, readIfHashMatches } from "./kernel/repolist.mjs";
 import { pickProxy } from "./kernel/proxy.mjs";
 import { getSettings } from "./kernel/settings.mjs";
 
@@ -156,7 +156,7 @@ export class SourceRegistry {
       let code = await readIfHashMatches(path.join(this.userDir, fallbackId + ".js"), file.hash);
       if (code == null) {
         try {
-          code = await fetchRepoText(file.url);
+          code = await fetchRepoFile(file.url, { proxy: globalProxy() });
         } catch (error) {
           failed += 1;
           console.warn(`[sources] 拉取仓库源 ${name} 失败: ${String((error && error.message) || error)}`);

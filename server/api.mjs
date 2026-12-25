@@ -13,7 +13,7 @@ import { setConcurrency, queueState } from "./kernel/segqueue.mjs";
 import { workerPoolStats } from "./kernel/sandbox/runtime.mjs";
 
 const APP_NAME = "聚合短剧";
-const APP_VERSION = "1.0.4";
+const APP_VERSION = "1.0.5";
 const MAX_BODY = 2 * 1024 * 1024;
 const PRIVATE_CODE = String(process.env.PRIVATE_ACCESS_CODE || "");
 

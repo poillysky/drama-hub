@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { readJson, writeJson } from "./kernel/store.mjs";
 import { fail } from "./kernel/errors.mjs";
-import { fetchRemote, fetchRepoText as fetchRepoTxt, listRepoFiles, mapPool, readIfHashMatches } from "./kernel/repolist.mjs";
+import { fetchRemote, fetchRepoFile, listRepoFiles, mapPool, readIfHashMatches } from "./kernel/repolist.mjs";
 import { getSettings } from "./kernel/settings.mjs";
 import { globalProxy } from "./sources.mjs";
 
@@ -222,7 +222,7 @@ export class PluginRegistry {
       let code = await readIfHashMatches(path.join(this.dir, id + ".js"), file.hash);
       if (code == null) {
         try {
-          code = await fetchRepoTxt(file.url, { proxy: globalProxy() });
+          code = await fetchRepoFile(file.url, { proxy: globalProxy() });
         } catch (error) {
           failed += 1;
           console.warn(`[plugins] 拉取仓库插件 ${name} 失败: ${String((error && error.message) || error)}`);

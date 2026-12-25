@@ -87,6 +87,20 @@ export async function fetchRepoText(url, options = {}) {
   return fetched.text();
 }
 
+/** 仓库文件下载带重试：代理/网络偶发 socket hang up 时不至于漏掉源或插件。 */
+export async function fetchRepoFile(url, options = {}) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await fetchRepoText(url, options);
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
+
 /** 解析清单：数组，元素可为文件名、相对/绝对 URL 或 { url, file, name }。 */
 function manifestFiles(data, manifestUrl) {
   const rows = Array.isArray(data) ? data : Array.isArray(data && data.sources) ? data.sources : [];
