@@ -241,14 +241,18 @@ export class SourceRegistry {
   }
 
   /**
-   * 该源最终使用的代理地址。
-   * 优先级：源内 meta.proxy（源作者写死） > 全局代理（设置页 > 环境变量）；
-   * 该源关掉代理开关时返回空串。
+   * 该源最终使用的代理地址（业务流量：列表/详情/播放取流）。
+   * 完全按用户配置：总开关关闭或该源代理关闭时直连；开启时用设置页/环境变量的全局代理；
+   * 只有用户完全没配全局代理时，才回退到源内 meta.proxy。
    */
   proxyUrlFor(id) {
+    const proxy = getSettings().proxy || {};
+    if (proxy.enabled === false) return "";
     if (!this.proxyAllowed(id)) return "";
+    const configured = globalProxy();
+    if (configured) return configured;
     const item = this.items.get(id);
-    return pickProxy(item && item.meta.proxy, globalProxy());
+    return pickProxy(item && item.meta.proxy);
   }
 
   async setProxy(id, enabled) {
