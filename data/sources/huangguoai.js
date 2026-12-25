@@ -9,14 +9,15 @@
  *   详情   GET /api/videos/{id} → episodes[{ep_num,title}]
  *   播放   POST /api/videos/{id}/episodes/{ep}/playback → streams.main (m3u8) + cdn 鉴权头
  *
- * 主域名 huangguoai.com 在部分网络需要代理，huangguoai.io 可直连；按镜像并行探活后钉住。
- * 封面在 pic.hfdqcn.cn（AES-128-CBC 加密），由宿主 /api/cover 解密后输出。
+ * 主域名 huangguoai.io 可直连；备用线路取自地址发布页（随机前缀线路 / CloudFront 高速线路 / pages.dev），
+ * 按镜像并行探活后钉住。
+ * 封面在 pic.bnghgs.cn（旧域名 pic.hfdqcn.cn，均为 AES-128-CBC 加密），改写为插件 /plugin/cover-hgai/cover 解密后输出（随 plugins/ 挂载生效，不依赖镜像内白名单）。
  * 播放地址带短时签名且校验 Referer / x-cdn-auth / x-cdn-app，meta.noDirect = true。
  */
 const meta = {
   id: "huangguoai",
   name: "黄果 AI",
-  version: "2.0.0",
+  version: "2.0.2",
   tier: "private",
   content: "AI 短剧",
   noDirect: true,
@@ -29,9 +30,14 @@ const meta = {
   updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/huangguoai.js"
 };
 
+// 官方现行线路：主域名 huangguoai.io 优先；其余为地址发布页公布的备用线路 / 永久高速线路。
+// 旧主域名 huangguoai.com 证书已过期，移出列表避免探活空等。
 const MIRRORS = [
-  "https://huangguoai.com",
-  "https://huangguoai.io"
+  "https://huangguoai.io",
+  "https://d15c5e.sugkkcrg.cc",
+  "https://d2f1636icqru0f.cloudfront.net",
+  "https://d2prlw64zv3q3a.cloudfront.net",
+  "https://huang-guo.pages.dev"
 ];
 
 const AI_CATEGORIES = [
@@ -126,6 +132,21 @@ function absolute(value) {
   return state.base ? state.base + (raw.charAt(0) === "/" ? "" : "/") + raw : raw;
 }
 
+// 现行封面 CDN 不在宿主 /api/cover 白名单里，交给随 plugins/ 挂载的解密插件处理。
+const COVER_PROXY = "/plugin/cover-hgai/cover";
+
+function coverOf(value) {
+  const url = absolute(value);
+  if (!url) return "";
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "https:" && parsed.hostname.endsWith(".bnghgs.cn")) {
+      return COVER_PROXY + "?u=" + encodeURIComponent(url);
+    }
+  } catch (error) {}
+  return url;
+}
+
 function rowsOf(data) {
   if (Array.isArray(data)) return data;
   return Array.isArray(data && data.items) ? data.items : Array.isArray(data && data.list) ? data.list : [];
@@ -145,7 +166,7 @@ function toItem(row) {
   return {
     vod_id: text(raw.id || raw.video_id),
     vod_name: text(raw.title).slice(0, 200) || ("黄果 AI " + text(raw.id || raw.video_id)),
-    vod_pic: absolute(raw.cover),
+    vod_pic: coverOf(raw.cover),
     vod_remarks: remarks.join(" · ")
   };
 }

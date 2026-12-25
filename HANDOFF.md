@@ -72,7 +72,7 @@ drama-hub/
     cover.mjs        封面代取与图片缓存
     plugins.mjs      插件运行时（CF Worker 形态单文件脚本）
     index.mjs        服务入口
-  plugins/           插件目录，每个插件一个 <id>.js（当前只有一个 worker-a.js）
+  plugins/           插件目录，每个插件一个 <id>.js（当前有 worker-a.js、cover-hgai.js）
   data/
     sources/         用户添加的 JS 源
     sources-archive/ 已下架的内置源备份（不参与加载）
@@ -438,13 +438,12 @@ sources   order[] / hidden[]
 - 登录换 token，分类、详情和 MP4 播放已验证。
 - 三能力：`/cloud/v2/theater/classes` 拉真实 4 个剧场；第 21 条后 `2` 热播剧 / `7` 星选好剧 只进 `rankings`（`RANK_ONLY`），`class` 只留 `1` 剧场 / `3` 新剧；`class2_ids` 17 个 `alg_class` 标签（**仅 `theater_class_id=1` 生效**）。
 
-#### 牛牛 `niuniu`
+#### 牛牛 `niuniu`（已下架，2026-12-25）
 
-- Host：`https://new.tianjinzhitongdaohe.com`
-- 播放使用穿山甲签名，源内含纯 JS AES/HMAC 实现。
-- 分类、详情和 MP4 Range 已验证。
-- 三能力：`screenType` 树形 L3 的 `S` 码 30 项全部下沉到 `filters.typeId`，`class` 只留 L1 `S1` 短剧；无榜单接口，默认 `playTotalNum` 降序映射热播榜。
-- **关键坑**：`condition.classify` 不生效，只能用 `condition.typeId`；早前拿分类名当 `typeId` 导致 30 个 chip 返回同一批数据。
+- Host：`https://new.tianjinzhitongdaohe.com`（已全局停服：所有端口拒绝连接，check-host 多节点均 Connection refused；App Store 评论确认停运，App 已转型为新的「智同道合·网络表演平台」）。
+- 源已移至 `data/sources-archive/niuniu.js`，配置与健康度条目已清理，不再加载。
+- 历史实现保留备查：播放使用穿山甲签名，源内含纯 JS AES/HMAC 实现；三能力：`screenType` 树形 L3 的 `S` 码 30 项下沉到 `filters.typeId`，`class` 只留 `S1` 短剧；无榜单接口，默认 `playTotalNum` 降序映射热播榜。
+- **关键坑**：`condition.classify` 不生效，只能用 `condition.typeId`。
 
 #### 红果 `hongguo`
 
@@ -495,10 +494,11 @@ sources   order[] / hidden[]
 - 首页 42 个分类、列表、7 集详情、播放、master/子清单和 TS 分片均已验证。
 - 三能力（第 21 条后）：`class` 取 `dramaCount` 前 5 的干净短名；`filters.category` 135 项（已丢弃 0 剧量分类、按 `[,，、/|]` 截断逗号堆叠脏名）；`hot` 热门榜 / `new` 最新榜是真实排序位。
 
-#### 黄果 AI `huangguoai`（v2.0.0，2026-12 重构）
+#### 黄果 AI `huangguoai`（v2.0.1，2026-12 重构）
 
 - `tier: "private"`，`content: "AI 短剧"`，`noDirect: true`。
-- 镜像：`https://huangguoai.com`（部分网络需代理）、`https://huangguoai.io`（可直连）；`Promise.any` 探活后钉住。
+- 镜像（2026-12-25 更新）：`https://huangguoai.io`（主，可直连）→ `https://d15c5e.sugkkcrg.cc`（地址发布页备用线路，会更换）→ `https://d2f1636icqru0f.cloudfront.net` / `https://d2prlw64zv3q3a.cloudfront.net`（永久高速线路）→ `https://huang-guo.pages.dev`；`Promise.any` 探活后钉住。
+- 旧主域名 `huangguoai.com` 与 `huangguoai.ai` 证书均已过期，已移出镜像列表，避免探活空等与「全部镜像无响应」误冷却。
 - 站点已停用 `/api/edge/request`，改为直连官方 REST：
   - 列表 `GET /api/videos?page=&size=&sort=hot|new`（注意分页参数是 `size`，不是 `page_size`）
   - 频道 `GET /api/videos/category/{slug}?page=&size=&sort=`
@@ -506,7 +506,7 @@ sources   order[] / hidden[]
   - 详情 `GET /api/videos/{id}` → `episodes[{ep_num,title}]`
   - 播放 `POST /api/videos/{id}/episodes/{ep}/playback` body `{}` → `streams.main` m3u8 + `cdn.{authValue,app}`
 - 旧 `/api/videos/{id}/play?ep=N` 持续返回空 `video_url`，不能再用。
-- 封面在 `pic.hfdqcn.cn`（AES-128-CBC，key/iv 与 `cover.mjs` 一致），宿主 `/api/cover` 解密输出。
+- 封面在 `pic.bnghgs.cn`（旧域名 `pic.hfdqcn.cn`，均为 AES-128-CBC，key/iv 与 `cover.mjs` 一致）。新 CDN 不在宿主 `/api/cover` 白名单内，源内改写为 `/plugin/cover-hgai/cover?u=...`，由随 `plugins/` 挂载的 `plugins/cover-hgai.js` 解密输出（按「主机+路径」缓存，`auth_key` 轮换也能命中）；NAS 只需更新插件与源文件，无需重建镜像。封面 URL 自带短时 `auth_key`，每次列表请求会刷新。
 - 三能力不变：`class` 只留 `new` 最新；`filters.cate_id` 4 项；`hot` 走 `/api/ranks/hot` 独立热门榜。
 - 实测：热门榜 20 条、AI 短剧频道 24 条/页、搜索 20 条/页、详情 18 集、播放 m3u8、`/api/stream` 200、Range 分片 206。
 
@@ -523,10 +523,11 @@ sources   order[] / hidden[]
 - 封面为 CloudFront 明文图，无需解密。
 - 沙箱依赖：`CompressionStream` / `DecompressionStream("gzip")`（见 §5.1）。
 
-#### 野果 `yeguo`（2026-12 接入）
+#### 野果 `yeguo`（v1.0.1，2026-12 接入）
 
 - `tier: "private"`，`content: "成人短剧"`，`noDirect: false`。
-- 线路池：`www.yeguodj.com/api.php` / `yeguodj.com/api.php` / `analyze.buxefaex.cc/api.php` / `adviser.tjecfkte.cc/api.php`；成功线路置顶。`www.yeguodj.com` 在本机需代理。
+- 线路池（2026-12-25 更新）：`https://ygdj39.com/api.php`（主，直连可用）→ `https://api1.ldlmkzcq.cc/api.php`（备用，部分网络需代理）→ `https://adviser.tjecfkte.cc/api.php`（备用，Cloudflare，需代理）；成功线路置顶。
+- 旧线路 `www.yeguodj.com` / `yeguodj.com` 证书已过期，`analyze.buxefaex.cc` 已解析到 `0.0.0.0`，均已移除；`SITE`/Referer 同步改为 `https://ygdj39.com`。
 - 协议：公共表单字段（`bundleId=com.pwa.mater` 等）拼在 URL 或表单；响应 `{errcode, data}`，`data` 为 Base64(AES-128-CBC)，key/iv 是 16 字节 ASCII 串 `2acf7e91e9864673` / `1c29882d3ddfcfd6`（不是 hex 解码）。
 - 接口：`GET /api/home/contentOptions` 取 `video_filter.{theme,setting,background,time}`；`POST /api/theater/exploreList`（`theme` / `recommend=1|2` / `setting` / `background` / `time`）；`POST /api/search/result`；`POST /api/playlet/detail`（分集 `id` 是 episode_id）；`POST /api/playlet/play` → `video_url` m3u8。
 - 封面在 `pic.biacea.cn`（AES-128-CBC，同 `cover.mjs` key/iv），宿主 `/api/cover` 解密输出。
@@ -547,7 +548,8 @@ sources   order[] / hidden[]
 | 河马 | 已接入（`data/sources/hema.js` v2.0.0，App 协议全集） |
 | 围观 | 已接入（`data/sources/weiguan.js` v1.1.0，App/H5 接口全集，榜单会话签名，AES 解密直链） |
 | 百度 | 用户确认不再需要，已下架归档到 `data/sources-archive/baidu.js` |
-| 七猫 / 星芽 / 西饭 / 牛牛 | 已从归档恢复并实测通过（`data/sources/{qimao,xingya,xifan,niuniu}.js`；星芽改为随机设备号自动注册，避免共享设备被禁用） |
+| 牛牛 | 上游已全局停服（App 停运），无法修复，已归档到 `data/sources-archive/niuniu.js` |
+| 七猫 / 星芽 / 西饭 | 已从归档恢复并实测通过（`data/sources/{qimao,xingya,xifan}.js`；星芽改为随机设备号自动注册，避免共享设备被禁用） |
 | 黄豆 / 黄果 AI / 黄果旧版 / 野果 | 已接入私密区（全部 App / 官方接口实现，播放走宿主代理，不依赖网页抓取） |
 | 剧果 / 禁果 / 禁果短剧 | 已去重下线到 `data/sources-archive/`：剧果与黄果系同源、禁果短剧与黄豆同平台、禁果旧接口正片基本需会员且点播易报错 |
 | 帝果 | Veyra 参考为 HTML 苹果 CMS 站且直连超时，未接入（按「不要 Web 降级」暂缓） |

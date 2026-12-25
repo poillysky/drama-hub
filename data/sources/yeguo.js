@@ -15,7 +15,7 @@
 const meta = {
   id: "yeguo",
   name: "野果",
-  version: "1.0.0",
+  version: "1.0.1",
   tier: "private",
   content: "成人短剧",
   noDirect: false,
@@ -28,13 +28,14 @@ const meta = {
   updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/yeguo.js"
 };
 
+// 现行可用线路（ygdj39.com 直连即可；其余两条为备用，需代理或海外网络）。
+// 旧的 www.yeguodj.com / yeguodj.com 证书已过期，analyze.buxefaex.cc 已解析到 0.0.0.0，均移除。
 const API_LINES = [
-  "https://www.yeguodj.com/api.php",
-  "https://yeguodj.com/api.php",
-  "https://analyze.buxefaex.cc/api.php",
+  "https://ygdj39.com/api.php",
+  "https://api1.ldlmkzcq.cc/api.php",
   "https://adviser.tjecfkte.cc/api.php"
 ];
-const SITE = "https://analyze.buxefaex.cc";
+const SITE = "https://ygdj39.com";
 const API_KEY_HEX = "2acf7e91e9864673";
 const API_IV_HEX = "1c29882d3ddfcfd6";
 const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";

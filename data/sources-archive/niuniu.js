@@ -10,12 +10,12 @@ const meta = {
   version: "1.0.0",
   tier: "serious",
   content: "短剧",
-  description: "牛牛短剧官方接口，支持分类、搜索、详情与直链播放",
+  description: "App 接口 · 短剧 · 分类/搜索/直链播放",
   author: "THL adapter",
   type: "video",
-  icon: "",
+  icon: "https://raw.githubusercontent.com/poillysky/drama-hub/main/web/brand/drama/niuniu.png",
   features: ["search", "categories"],
-  updateUrl: "https://raw.githubusercontent.com/poillysky/drama-aggregator/main/sources/builtin/niuniu.js"
+  updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/niuniu.js"
 };
 
 const HOST = "https://new.tianjinzhitongdaohe.com";

@@ -5,16 +5,15 @@
 
 > 原则：平台以主域名 / App 包名 / 官方接口域名为唯一标识；同一平台不同叫法或同一套内容源只保留一个启用源 id。启用源优先使用原生 App / 官方接口，不用网页抓取降级。
 
-## 1. 当前已接入平台（11 个）
+## 1. 当前已接入平台（10 个）
 
-### 1.1 正经区（7 个）
+### 1.1 正经区（6 个）
 
 | 源 id | 展示名 | 主要接口 / 域名 | 状态 | 实现说明 |
 | --- | --- | --- | --- | --- |
 | `hongguo` | 红果 | `hongguoduanju.com` / 番茄小说 App 接口 | 已接入，v1.3.0 | 搜索/完整分集/首页/分类/榜单走原生 App 接口；播放走原生 `video_tab` + CENC 解密 1080P，官网 360P 仅最后兜底 |
 | `hema` | 河马 | 河马剧场官网 + App 协议 | 已接入，v2.0.0 | 官网分类/榜单/搜索 + App 详情/播放；详见 `docs/hema-app-protocol.md` |
 | `weiguan` | 围观 | `api.drama.9ddm.com` | 已接入，v1.1.0 | App/H5 接口、榜单会话签名、AES 解密直链；详见 `docs/weiguan-app-protocol.md` |
-| `niuniu` | 牛牛短剧 | `new.tianjinzhitongdaohe.com` + 穿山甲播放 | 已恢复，v1.0.0 | 已实测首页/分类/详情/播放/取流通过 |
 | `qimao` | 七猫短剧 | `api-store.qmplaylet.com` | 已恢复，v1.1.0 | 已实测首页/分类/详情/播放/取流通过 |
 | `xifan` | 西饭短剧 | `xifan-api-cn.youlishipin.com` | 已恢复，v1.1.0 | 已实测首页/分类/详情/播放/取流通过 |
 | `xingya` | 星芽短剧 | `app.whjzjx.cn` / `u.shytkjgs.com` | 已恢复，v1.1.0 | 已实测通过；改为随机设备号自动注册新账号，避免共享设备被禁用 |
@@ -24,9 +23,9 @@
 | 源 id | 展示名 | 主要接口 / 域名 | 状态 | 实现说明 |
 | --- | --- | --- | --- | --- |
 | `huangdou` | 黄豆 | `lzlukvca.cc` 等 8 条线路 | 已接入，v1.0.0 | Forward Widget 加密请求（AES-256-CBC + gzip）、多线路重试；与「禁果短剧」属同一内容平台，保留黄豆作为唯一入口 |
-| `huangguoai` | 黄果 AI | `huangguoai.com` / `huangguoai.io` | 已接入，v2.0.0 | 官方 REST + 镜像探活，封面 `pic.hfdqcn.cn` 由宿主 AES 解密；「剧果」已确认属于黄果系，不重复启用 |
+| `huangguoai` | 黄果 AI | `huangguoai.io` + 地址发布页备用线路 | 已接入，v2.0.1 | 官方 REST + 镜像探活（主域名 `huangguoai.com` 证书已过期，已移除；改用 `.io` 与发布页备用/CloudFront 高速线路），封面 `pic.bnghgs.cn`（旧 `pic.hfdqcn.cn`）为 AES 加密，源内改写为 `/plugin/cover-hgai/cover` 由插件解密；「剧果」已确认属于黄果系，不重复启用 |
 | `huangguo-legacy` | 黄果旧版 | `dr6skssi3nxbk.cloudfront.net` | 已接入，v1.0.0 | 旧 App 协议（AES 参数 + 响应解密 + 访客 token）；实测播放 m3u8 通过；访客登录有 IP 频控，单实例复用 token，避免频繁重启 |
-| `yeguo` | 野果 | `yeguodj.com` / `api.php` | 已接入，v1.0.0 | AES 信封接口、3 组筛选、封面由宿主解密 |
+| `yeguo` | 野果 | `ygdj39.com` / `api.php` | 已接入，v1.0.1 | AES 信封接口、3 组筛选、封面由宿主解密；旧线路证书过期/解析失效，已切换为 `ygdj39.com` 主线路 + `api1.ldlmkzcq.cc` / `adviser.tjecfkte.cc` 备用 |
 
 ## 2. 已归档 / 不再启用
 
@@ -35,6 +34,7 @@
 | 源 id | 展示名 | 分区 | 下线原因 |
 | --- | --- | --- | --- |
 | `baidu` | 百度 | 正经 | 用户明确不再需要百度平台，主动下架；源文件已移至 `data/sources-archive/baidu.js` |
+| `niuniu` | 牛牛短剧 | 正经 | 上游 `new.tianjinzhitongdaohe.com` 已全局停服（所有端口拒绝连接，App Store 评论确认停运，App 已转型为新的表演平台），无法修复；源文件已移至 `data/sources-archive/niuniu.js` |
 | `huangju` | 剧果 | 私密 | 用户确认「剧果就是黄果」；抽样搜索与黄果旧版存在同名同标注剧集（如 `女友帮我操闺蜜（金币解锁）`、`重生之征服郭伯母（金币解锁）`），不再重复启用 |
 | `jinguoduanju` | 禁果短剧 | 私密 | 用户确认「禁果短剧就是黄豆」；两边存在大量同名剧（`女友帮我操闺蜜`、`重生之征服郭伯母`、`黑道总裁的契约情人`、`反派我的母亲是大帝` 等），合并保留 `huangdou` |
 | `jinguo` | 禁果 | 私密 | 旧 App 接口正片大多需要会员/金币，抽查 6 部仅 1~2 集可试看且存在 0 可播分集；点击未解锁分集导致源不可用，不再保留启用入口 |
@@ -44,7 +44,7 @@
 | 源 id | 展示名 | 分区 | 状态 |
 | --- | --- | --- | --- |
 | `huangguoai` | 黄果 AI（旧版） | 私密 | 已被现行 `huangguoai.js` v2 替代，不重复接入 |
-| `niuniu` / `qimao` / `xifan` / `xingya` | 牛牛 / 七猫 / 西饭 / 星芽 | 正经 | 已恢复到 `data/sources/` 并实测通过 |
+| `qimao` / `xifan` / `xingya` | 七猫 / 西饭 / 星芽 | 正经 | 已恢复到 `data/sources/` 并实测通过 |
 
 ## 3. 待新增平台（有参考但未接入）
 
@@ -96,4 +96,4 @@
 1. **帝果**：寻找原生 App 接口（不接网页 CMS），或配置代理复测后验证；
 2. **缺源正经平台**：薏米 / 山海 / 好看 / 星星 / 五一 / 喜福，补到 App 协议或源实现后接入；
 3. **缺源私密平台**：狂飙 / 麻豆 / 黄剧，以及确认「五一」归属后接入；
-4. 新增平台前先核对与现有 11 个平台的剧名/标注重叠，再决定是否独立建源。
+4. 新增平台前先核对与现有 10 个平台的剧名/标注重叠，再决定是否独立建源。
