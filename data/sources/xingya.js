@@ -10,7 +10,7 @@
 const meta = {
   id: "xingya",
   name: "星芽短剧",
-  version: "1.1.0",
+  version: "1.1.1",
   tier: "serious",
   content: "短剧",
   description: "App 接口 · 短剧 · 分类/榜单/搜索",
@@ -187,6 +187,15 @@ async function loadClasses() {
     const rows = (data && data.list) || [];
     const classes = [];
     const options = [];
+    const seen = new Set();
+    const pushOption = (tag) => {
+      if (!tag || tag.id === undefined) return;
+      const id = text(tag.id);
+      const name = cleanText(tag.class_name);
+      if (!id || !name || seen.has(id)) return;
+      seen.add(id);
+      options.push({ value: id, name });
+    };
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       if (!row || row.id === undefined) continue;
@@ -195,12 +204,16 @@ async function loadClasses() {
       // 2 / 7 是榜单池，已在 rankings 里，不再重复出现在分类行。
       if (!RANK_ONLY[text(row.id)]) classes.push({ type_id: text(row.id), type_name: name });
       if (number(row.id) !== 1) continue;
-      const alg = row.alg_class || [];
-      for (let j = 0; j < alg.length; j++) {
-        const tag = alg[j];
-        if (!tag || tag.id === undefined) continue;
-        const tagName = cleanText(tag.class_name);
-        if (tagName) options.push({ value: text(tag.id), name: tagName });
+      // 2026-12 上游把类型树从 alg_class 换成了 da_class（[{ title, list: [{ id, class_name }] }]），两种都兼容。
+      if (Array.isArray(row.da_class)) {
+        for (let g = 0; g < row.da_class.length; g++) {
+          const group = row.da_class[g];
+          const tags = group && Array.isArray(group.list) ? group.list : [];
+          for (let j = 0; j < tags.length; j++) pushOption(tags[j]);
+        }
+      }
+      if (!options.length && Array.isArray(row.alg_class)) {
+        for (let j = 0; j < row.alg_class.length; j++) pushOption(row.alg_class[j]);
       }
     }
     if (!classes.length) throw failure("星芽分类为空", "EMPTY_CLASS");
