@@ -101,6 +101,25 @@ export async function fetchRepoFile(url, options = {}) {
   throw lastError;
 }
 
+/** 文本内容内容的 sha256(base64)，与仓库清单里的 hash 同格式。 */
+export function hashText(text) {
+  return createHash("sha256").update(Buffer.from(String(text || ""), "utf8")).digest("base64");
+}
+
+/**
+ * 按清单 hash 校验的仓库文件下载：raw 域名刚推送后 CDN 可能短暂返回旧内容，
+ * 内容与清单不一致时带 cache-bust 查询串重下一次，仍不一致则报错而不是写入旧版本。
+ */
+export async function fetchRepoVerified(url, options = {}) {
+  const expected = String(options.hash || "");
+  const code = await fetchRepoFile(url, options);
+  if (!expected || hashText(code) === expected) return code;
+  const sep = url.includes("?") ? "&" : "?";
+  const fresh = await fetchRepoFile(`${url}${sep}t=${Date.now()}`, options);
+  if (hashText(fresh) !== expected) throw new Error("下载内容与仓库清单 hash 不一致");
+  return fresh;
+}
+
 /** 解析清单：数组，元素可为文件名、相对/绝对 URL 或 { url, file, name }。 */
 function manifestFiles(data, manifestUrl) {
   const rows = Array.isArray(data) ? data : Array.isArray(data && data.sources) ? data.sources : [];
@@ -167,7 +186,8 @@ export async function listRepoFiles(repo, options = {}) {
 
   // 1) 目录内 index.json 清单 与 2) jsDelivr 目录列表（免 GitHub API 限流）并行探测，省掉串行等待。
   const manifestUrl = rawBase + "/index.json";
-  const manifestTask = fetchRepoText(manifestUrl, { proxy })
+  // 清单走 cache-bust 查询串，避免 raw CDN 刚推送后返回旧 hash 导致同步整轮跳过更新。
+  const manifestTask = fetchRepoText(`${manifestUrl}?t=${Date.now()}`, { proxy })
     .then((text) => manifestFiles(JSON.parse(text), manifestUrl))
     .catch(() => []);
   const flatTask = (() => {

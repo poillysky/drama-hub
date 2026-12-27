@@ -272,6 +272,8 @@ search  7 源关键词「逆袭」全部有结果（含河马）
 
 **拉取策略**：`fetchSourceCode()` 普通站点先直连、失败或非 2xx 且配置了全局代理时再走代理；GitHub 系域名（github.com / *.githubusercontent.com）直连易被黑洞，配了代理时**统一只走代理**（不回退直连），源导入、源/插件更新、仓库同步与片源图标下载共用同一条策略。
 
+**仓库清单与运行时一致性**：`index.json` 清单带 cache-bust 查询串拉取，避免 raw CDN 刚推送后返回旧 hash；`fetchRepoVerified()` 下载内容与清单 hash 不一致时自动带 cache-bust 重下一次，仍不一致则报错不落盘。`scan()` 遇到源文件内容/路径变化或旧 `runtime.disposed` 时会释放并重建 worker，修复「更新源后下一次请求报源已释放」与同步后仍跑旧 code 的问题。
+
 已知缺口：6 个内置源的 `updateUrl` 指向尚未创建的 GitHub 仓库，点击更新会返回 `UPSTREAM 下载源失败`。
 
 ## 5. 沙箱与基础设施

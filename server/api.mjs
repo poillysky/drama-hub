@@ -14,7 +14,7 @@ import { workerPoolStats } from "./kernel/sandbox/runtime.mjs";
 import { createRex } from "./rex.mjs";
 
 const APP_NAME = "聚合短剧";
-const APP_VERSION = "1.0.6";
+const APP_VERSION = "1.0.7";
 const MAX_BODY = 2 * 1024 * 1024;
 const PRIVATE_CODE = String(process.env.PRIVATE_ACCESS_CODE || "");
 

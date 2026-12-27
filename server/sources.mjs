@@ -4,7 +4,7 @@ import { parseMeta, validateMeta, SourceRuntime } from "./kernel/sandbox/runtime
 import { HealthBook } from "./kernel/health.mjs";
 import { fail } from "./kernel/errors.mjs";
 import { readJson, writeJson } from "./kernel/store.mjs";
-import { fetchRemote, fetchRepoFile, fetchRepoText as fetchRepoTxt, listRepoFiles, mapPool, readIfHashMatches } from "./kernel/repolist.mjs";
+import { fetchRemote, fetchRepoVerified, fetchRepoText as fetchRepoTxt, listRepoFiles, mapPool, readIfHashMatches } from "./kernel/repolist.mjs";
 import { pickProxy } from "./kernel/proxy.mjs";
 import { getSettings } from "./kernel/settings.mjs";
 
@@ -95,6 +95,12 @@ export class SourceRegistry {
         }
         seen.add(meta.id);
         const old = this.items.get(meta.id);
+        // 源文件变化（更新/同步）或旧运行时已释放时重建 worker，避免继续跑旧代码或复用 disposed 运行时。
+        let runtime = old && old.runtime && !old.runtime.disposed ? old.runtime : null;
+        if (runtime && (old.code !== code || old.file !== file)) {
+          runtime.dispose();
+          runtime = null;
+        }
         next.set(meta.id, {
           id: meta.id,
           code,
@@ -102,7 +108,7 @@ export class SourceRegistry {
           meta,
           builtin,
           methods: collectMethods(code),
-          runtime: old && old.runtime ? old.runtime : null,
+          runtime,
         });
       }
     }
@@ -156,7 +162,7 @@ export class SourceRegistry {
       let code = await readIfHashMatches(path.join(this.userDir, fallbackId + ".js"), file.hash);
       if (code == null) {
         try {
-          code = await fetchRepoFile(file.url, { proxy: globalProxy() });
+          code = await fetchRepoVerified(file.url, { proxy: globalProxy(), hash: file.hash });
         } catch (error) {
           failed += 1;
           console.warn(`[sources] 拉取仓库源 ${name} 失败: ${String((error && error.message) || error)}`);
