@@ -429,6 +429,34 @@ sources   order[] / hidden[]
 已知边界：插件内 `fetch` 走 Node 原生直连，**不吃项目的代理设置**；插件若用 `new URL(req.url).origin` 拼回自己的地址（WorkerA 的 `rb-relay` 就是这么干的），拼出来的会是 `/<KEY>/rb` 而少了 `/plugin/<id>` 前缀，该分支在宿主下不可用。榜单 / 封面 / 播放中转等主要链路不受影响。
 
 
+### 5.9 Rex 短剧模块（`server/rex.mjs`）
+
+**参考**：MorePlay（catpaw 容器内 `/bridge/widget.js`、`/bridge/widgets.rex`）与 VigilRec 的 `relay_api.rs`（`/api/relay/rex.js`、`/api/relay/widgets.rex`）。
+
+**接口**（均在 `/api` 下，Rex 拉模块时不带登录态）：
+
+| 路由 | 说明 |
+| --- | --- |
+| `GET /api/rex/link` | 设置页使用，按请求 Host（含反代 `x-forwarded-proto`）返回 `url`、`collection_url`、已启用 `sources` |
+| `GET /api/rex/widget.js` | 单文件 Rex 模块（`application/javascript`，开头 `var WidgetMetadata`），按已启用源动态生成 |
+| `GET /api/rex/widgets.rex` | Rex 合集清单：`{title, description, widgets:[{id,title,version,requiredVersion,description,author,url}]}` |
+
+**模块契约**（对齐 MorePlay 短剧模块）：
+
+- 顶层 `id=app.dramahub.shortdrama`、`contentType="shortDrama"`、`continuousPlay=true`、`detailCacheDuration=300`；
+- `globalParams`：`server`（默认导入地址，可覆盖）、`externalServer`（外网地址，可选；内网网络层不可达时自动回退，HTTP 业务错误不切换）、`accessCode`（私密区访问码，**不内嵌** `PRIVATE_ACCESS_CODE`）；
+- 每个已启用源一个 module（`source_<id>`、`functionName=loadList`）：
+  - `sourceId` constant；
+  - `categoryId` enumeration = 源 `home().class` + `home().rankings`（榜单 tid 同样可直接分类查询，去重保序），带 `dynamicOptions` → `loadCategoryOptions` 实时刷新 `/api/home?source=<id>`；
+  - 每个筛选组一个 `filter_<index>` enumeration，首项「全部」值 `__all__`，组内 `types` 转成 `belongTo.categoryId` 作用域；
+  - `page` type page；`editActions.refreshList`。
+- 另有 `loadResource`（type `stream`）与顶层 `search`（跨所有启用源并行 `/api/search?source=<id>`，单源失败忽略）。
+- 模块 JS 只是薄客户端，运行时直接调用既有接口：`/api/category?source=&tid=&page=&f_<key>@<index>=`、`/api/search`、`/api/detail`、`/api/play`、`/api/home`；私密区访问通过 `x-access-code` 请求头。
+- 链接编码：`dh:` + `encodeURIComponent(JSON)`；列表项 `{s,v,n,c,r}`；分集项 `{s,v,f,e,n,c,t}`（`f`=播放线路 flag，`e`=源侧分集 id）。`loadDetail` 返回 `episodeItems`（默认第一线路，与前端 `/api/detail` 归一化一致，详情与分集带 `playerType:"app"`），`loadResource` 以 `s/f/e` 调 `/api/play` 并返回 `{name,url,description,playerType:"app",customHeaders:{X-Forward-Skip-Redirect-Probe:1}}`；只拿到详情链接未选分集时自动播放第一集。
+- 对外根地址优先级：`PUBLIC_URL` 环境变量 > 反代头（`X-Forwarded-Proto/Host`、`Forwarded`、`X-Original-Host`）> `Origin`/`Referer` > `Host`，对齐 VigilRec `base_url_from_headers`；未固定 `PUBLIC_URL` 时反代需透传外部域名。
+- 目录缓存：按 `源 id@version` 指纹 + 5 分钟 TTL；源启停/更新后指纹变化立即重建；源首页拉取失败时仍保留该源模块，仅以「全部 (`__all__`)」分类兜底。
+- 设置页「Rex 播放器」分组展示导入链接、合集链接与「下载 .js」按钮；复制在非 HTTPS 下用 textarea 兜底 `execCommand("copy")`。
+
 ## 6. 已完成源
 
 ### 6.1 正经侧
@@ -453,7 +481,8 @@ sources   order[] / hidden[]
 
 - Host：`https://app.whjzjx.cn`
 - 登录换 token，分类、详情和 MP4 播放已验证。
-- 三能力：`/cloud/v2/theater/classes` 拉真实 4 个剧场；第 21 条后 `2` 热播剧 / `7` 星选好剧 只进 `rankings`（`RANK_ONLY`），`class` 只留 `1` 剧场 / `3` 新剧；`class2_ids` 17 个 `alg_class` 标签（**仅 `theater_class_id=1` 生效**）。
+- 三能力：`/cloud/v2/theater/classes` 拉真实 4 个剧场；第 21 条后 `2` 热播剧 / `7` 星选好剧 只进 `rankings`（`RANK_ONLY`），`class` 只留 `1` 剧场 / `3` 新剧；`class2_ids` 标签（**仅 `theater_class_id=1` 生效**）。
+- v1.1.1（2026-12）：上游分类树字段由 `alg_class` 改为 `da_class`（`[{title,list:[{id,class_name}]}]`），已兼容两代结构，`filters` 合并「频道 + 类型」共 19 项；Rex 模块同时把 `rankings` 合并进分类枚举。
 
 #### 牛牛 `niuniu`（已下架，2026-12-25）
 

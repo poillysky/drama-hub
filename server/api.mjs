@@ -11,17 +11,43 @@ import { getSettings, patchSettings, resetSettings } from "./kernel/settings.mjs
 import { cacheStats, clearCache, configureCaches } from "./kernel/mediacache.mjs";
 import { setConcurrency, queueState } from "./kernel/segqueue.mjs";
 import { workerPoolStats } from "./kernel/sandbox/runtime.mjs";
+import { createRex } from "./rex.mjs";
 
 const APP_NAME = "聚合短剧";
-const APP_VERSION = "1.0.5";
+const APP_VERSION = "1.0.6";
 const MAX_BODY = 2 * 1024 * 1024;
 const PRIVATE_CODE = String(process.env.PRIVATE_ACCESS_CODE || "");
 
 export function createApi({ registry, plugins }) {
+  const rex = createRex({
+    registry,
+    appVersion: APP_VERSION,
+    loadHome: (id) => homeSource(registry, id),
+    normalizeHome,
+  });
   return async function handle(req, res, url) {
     const route = url.pathname.replace(/^\/api/, "") || "/";
     try {
       if (route === "/health") return sendJson(res, 200, { ok: true, name: APP_NAME, version: APP_VERSION });
+
+      if (route === "/rex/link" && req.method === "GET") {
+        return sendJson(res, 200, rex.link(req));
+      }
+      if (route === "/rex/widget.js" && req.method === "GET") {
+        const js = await rex.widgetJs(req);
+        res.writeHead(200, {
+          "content-type": "application/javascript; charset=utf-8",
+          "cache-control": "no-store",
+          "access-control-allow-origin": "*",
+          "content-disposition": 'inline; filename="DramaHub-Rex.js"',
+        });
+        return res.end(js);
+      }
+      if (route === "/rex/widgets.rex" && req.method === "GET") {
+        res.setHeader("access-control-allow-origin", "*");
+        res.setHeader("cache-control", "no-store");
+        return sendJson(res, 200, rex.widgetsRex(req));
+      }
 
       if (route === "/settings" && req.method === "GET") {
         return sendJson(res, 200, { settings: getSettings() });

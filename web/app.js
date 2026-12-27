@@ -150,6 +150,7 @@ const ICONS = {
   info: '<circle cx="12" cy="12" r="8"/><path d="M12 11v5M12 8.2h.01"/>',
   check: '<path d="M5.5 12.5 10 17l8.5-9"/>',
   star: '<path d="M12 4.8l2.3 4.7 5.2.8-3.8 3.7.9 5.2-4.6-2.4-4.6 2.4.9-5.2L4.5 10.3l5.2-.8z"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l2.8-2.8a4 4 0 0 0-5.7-5.7l-1.2 1.2"/><path d="M14 10a4 4 0 0 0-5.7 0l-2.8 2.8a4 4 0 0 0 5.7 5.7l1.2-1.2"/>',
 };
 
 function svgIcon(name) {
@@ -166,6 +167,32 @@ function toast(message) {
   toastEl.classList.remove("hidden");
   clearTimeout(toast._timer);
   toast._timer = setTimeout(() => toastEl.classList.add("hidden"), 2600);
+}
+
+// 非 HTTPS 局域网访问时 navigator.clipboard 不可用，退回到 textarea 选中复制。
+async function copyText(text) {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* 落到下面的兜底路径 */
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 function show(node) {
@@ -1936,6 +1963,112 @@ function renderSettings() {
       }),
     ]),
   );
+
+  /* Rex 播放器 */
+  const rexCard = el("div", "settings-card");
+  const rexLinkInput = el("input");
+  rexLinkInput.type = "text";
+  rexLinkInput.readOnly = true;
+  rexLinkInput.placeholder = "读取中…";
+  rexLinkInput.spellcheck = false;
+  const rexLinkCopy = el("button", "ghost", "复制");
+  rexLinkCopy.disabled = true;
+  rexLinkCopy.onclick = async () => {
+    toast((await copyText(rexLinkInput.value)) ? "已复制导入链接" : "复制失败，请长按链接手动复制");
+  };
+  const rexLinkBox = el("div", "text-input-row");
+  rexLinkBox.append(rexLinkInput, rexLinkCopy);
+
+  const rexLinkRow = el("div", "setting-row stack");
+  const rexHead = el("div", "setting-row");
+  rexHead.style.padding = "0";
+  const rexIcon = el("div", "setting-icon");
+  rexIcon.append(svgIcon("link"));
+  rexHead.append(rexIcon);
+  const rexMain = el("div", "setting-main");
+  rexMain.append(el("div", "setting-title", "Rex 导入链接"));
+  const rexDesc = el("div", "setting-desc", "路径式导入：按源提供短剧列表、分类与筛选");
+  rexMain.append(rexDesc);
+  rexHead.append(rexMain);
+  rexLinkRow.append(rexHead, rexLinkBox);
+
+  const rexCollectionInput = el("input");
+  rexCollectionInput.type = "text";
+  rexCollectionInput.readOnly = true;
+  rexCollectionInput.placeholder = "读取中…";
+  rexCollectionInput.spellcheck = false;
+  const rexCollectionCopy = el("button", "ghost", "复制");
+  rexCollectionCopy.disabled = true;
+  rexCollectionCopy.onclick = async () => {
+    toast((await copyText(rexCollectionInput.value)) ? "已复制合集链接" : "复制失败，请长按链接手动复制");
+  };
+  const rexCollectionBox = el("div", "text-input-row");
+  rexCollectionBox.append(rexCollectionInput, rexCollectionCopy);
+
+  const rexCollectionRow = el("div", "setting-row stack");
+  const rexColHead = el("div", "setting-row");
+  rexColHead.style.padding = "0";
+  const rexColIcon = el("div", "setting-icon");
+  rexColIcon.append(svgIcon("star"));
+  rexColHead.append(rexColIcon);
+  const rexColMain = el("div", "setting-main");
+  rexColMain.append(el("div", "setting-title", "Rex 合集链接"));
+  rexColMain.append(el("div", "setting-desc", "widgets.rex 合集清单，Rex 可从这里一次导入"));
+  rexColHead.append(rexColMain);
+  rexCollectionRow.append(rexColHead, rexCollectionBox);
+
+  const rexDownloadRow = el("div", "setting-row");
+  const rexDlIcon = el("div", "setting-icon");
+  rexDlIcon.append(svgIcon("bolt"));
+  rexDownloadRow.append(rexDlIcon);
+  const rexDlMain = el("div", "setting-main");
+  rexDlMain.append(el("div", "setting-title", "下载 JS 文件"));
+  rexDlMain.append(el("div", "setting-desc", "保存为 dramahub-rex.js，可离线导入"));
+  rexDownloadRow.append(rexDlMain);
+  const rexDownload = el("button", "ghost", "下载 .js");
+  rexDownload.onclick = async () => {
+    if (rexDownload.disabled) return;
+    rexDownload.disabled = true;
+    try {
+      const res = await fetch("/api/rex/widget.js", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const blob = new Blob([await res.text()], { type: "application/javascript;charset=utf-8" });
+      const href = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = "dramahub-rex.js";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(href);
+      toast("已下载 Rex 模块");
+    } catch (error) {
+      toast("下载失败：" + error.message);
+    } finally {
+      rexDownload.disabled = false;
+    }
+  };
+  rexDownloadRow.append(rexDownload);
+  rexCard.append(rexLinkRow, rexCollectionRow, rexDownloadRow);
+  const rexGroup = el("div", "settings-group");
+  rexGroup.append(el("div", "group-title", "Rex 播放器"), rexCard);
+  rexGroup.append(el("div", "hint", "Rex 全局参数里可填私密区访问码；更换域名或反代后可在 Rex 内覆盖服务地址。"));
+  wrap.append(rexGroup);
+
+  api("/rex/link")
+    .then((data) => {
+      if (!data) return;
+      rexLinkInput.value = data.url || "";
+      rexCollectionInput.value = data.collection_url || "";
+      rexLinkCopy.disabled = !data.url;
+      rexCollectionCopy.disabled = !data.collection_url;
+      const count = Array.isArray(data.sources) ? data.sources.length : 0;
+      rexDesc.textContent = "路径式导入：按源提供短剧列表、分类与筛选（当前 " + count + " 个已启用源）";
+    })
+    .catch(() => {
+      rexLinkInput.placeholder = "读取失败";
+      rexCollectionInput.placeholder = "读取失败";
+    });
 
   /* 数据 */
   wrap.append(
