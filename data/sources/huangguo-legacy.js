@@ -1,20 +1,27 @@
 /**
- * 黄果旧版（旧 App 协议）CatPawOpen Spider
+ * 黄果旧版（新版 App 接口）CatPawOpen Spider
  *
- * 与禁果旧版共用同一套 App 协议：
- *   请求参数 JSON → AES-128-CBC（parameterKey / parameterIV）→ data 查询参数
- *   响应信封 data 密文 → 前 12 字节随机前缀 + interfaceKey 派生 AES-256 key/iv
- *   设备号 POST /api/app/mine/login/h5 换访客 token
+ * 黄果旧 App 的 /api/app/playlet-* 接口已下线/访客登录被限流，封面旧域名也已失效；
+ * 现改用同一平台新版 H5 接口（与 d2pypzndaqisk 前端一致）：
+ *   模块   /api/app/modules/list/v2 → dramaPage/homePage 中 DRAMA 模块
+ *   首页   /api/app/media/drama/home {moduleId,pageNumber,pageSize}
+ *   榜单   /api/app/media/drama/list {sortType:1热播/2最新/4收藏,pageNumber,pageSize}
+ *   标签   /api/app/tag/conf/list / /api/app/media/library/search
+ *   搜索   /api/app/media/search {keyword,kind:4,pageNumber,pageSize}
+ *   详情   /api/app/media/info {id} + /api/app/media_content/list
+ *   播放   /api/app/vid/h5/m3u8/{videoUrl}?token=&c=CDN
+ *
+ * 请求参数仍走 AES-128-CBC（parameterKey/parameterIv），响应密文按 interfaceKey 解密。
  */
 const meta = {
   id: "huangguo-legacy",
   name: "黄果旧版",
-  version: "1.0.0",
+  version: "2.0.0",
   tier: "private",
   content: "成人短剧",
   noDirect: false,
   proxy: "",
-  description: "旧版 App 接口 · 成人短剧 · 旧剧库/分类/搜索",
+  description: "黄果短剧新版接口 · 成人短剧 · 频道/标签筛选/搜索",
   author: "drama-hub",
   type: "video",
   icon: "https://raw.githubusercontent.com/poillysky/drama-hub/main/web/brand/drama/huangguo-legacy.png",
@@ -22,18 +29,22 @@ const meta = {
   updateUrl: "https://raw.githubusercontent.com/poillysky/drama-hub/main/data/sources/huangguo-legacy.js"
 };
 
-const BASES = ["https://dr6skssi3nxbk.cloudfront.net"];
+const BASES = [
+  "https://d31pgsjbfnn8fq.cloudfront.net",
+  "https://d3g495gr5mf1dy.cloudfront.net",
+  "https://adjasdhk.rlkfus.cn"
+];
 const FRONT = "https://d2pypzndaqisk.cloudfront.net";
 const CDN = "https://sjljsla.lkkwip.cn";
+const COVER_CDN = "https://zzzznnn.lkkwip.cn/";
 const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.6 Mobile/15E148 Safari/604.1";
 const INTERFACE_KEY_HEX = "65dc07d1b7915c6b2937432b091837a7";
 const PARAM_KEY = "BxJand%xf5h3sycH";
 const PARAM_IV = "BxJand%xf5h3sycH";
 const PAGE_SIZE = 20;
-const TTL = 30 * 60 * 1000;
 
-const state = { token: "", device: "", base: "", tabs: null, tabsAt: 0 };
-const tabCache = new Map();
+const state = { token: "", device: "", base: "", modules: null, modulesAt: 0, tags: null, tagsAt: 0 };
+const TTL = 30 * 60 * 1000;
 
 const text = (v) => (v === null || v === undefined ? "" : String(v));
 const number = (v) => {
@@ -175,7 +186,7 @@ async function login(force, retried) {
   throw lastError || failure("黄果旧版访客登录失败", "AUTH_FAILED");
 }
 
-async function api(path, params, retried) {
+async function callApi(method, path, params, retried) {
   const token = await login(false, false);
   const list = bases();
   let lastError = null;
@@ -183,12 +194,15 @@ async function api(path, params, retried) {
     const base = list[i];
     try {
       let url = base + path;
-      if (params) url += (url.indexOf("?") >= 0 ? "&" : "?") + "data=" + encodeURIComponent(await encryptParam(params));
-      const res = await fetch(url, {
-        method: "GET",
-        headers: Object.assign({}, apiHeaders(), { Authorization: token }),
-        timeoutMs: 15000
-      });
+      const headers = Object.assign({}, apiHeaders(), { Authorization: token });
+      let body;
+      if (method === "POST") {
+        headers["Content-Type"] = "application/json";
+        body = JSON.stringify({ data: await encryptParam(params || {}) });
+      } else if (params) {
+        url += (url.indexOf("?") >= 0 ? "&" : "?") + "data=" + encodeURIComponent(await encryptParam(params));
+      }
+      const res = await fetch(url, { method: method, headers: headers, body: body, timeoutMs: 15000 });
       let envelope;
       try {
         envelope = JSON.parse(await res.text());
@@ -199,7 +213,7 @@ async function api(path, params, retried) {
       if (code && code !== "200" && code !== "0" && code !== "null") {
         if ((code === "5005" || code === "5009") && !retried) {
           state.token = "";
-          return await api(path, params, true);
+          return await callApi(method, path, params, true);
         }
         throw failure("黄果旧版：" + text(envelope.msg || code).slice(0, 100), "UPSTREAM");
       }
@@ -210,7 +224,7 @@ async function api(path, params, retried) {
         } catch {
           if (!retried) {
             state.token = "";
-            return await api(path, params, true);
+            return await callApi(method, path, params, true);
           }
           throw failure("黄果旧版响应解密失败", "INVALID_RESPONSE");
         }
@@ -225,137 +239,254 @@ async function api(path, params, retried) {
   throw lastError || failure("黄果旧版请求失败", "REQUEST_FAILED");
 }
 
+function api(path, params, retried) {
+  return callApi("GET", path, params, retried);
+}
+function apiPost(path, params, retried) {
+  return callApi("POST", path, params, retried);
+}
+
 function coverUrl(value) {
   const raw = text(value).trim();
   if (!raw) return "";
   if (raw.indexOf("//") === 0) return "https:" + raw;
   if (/^https?:\/\//i.test(raw)) return raw;
-  const path = raw.replace(/^\/+/, "");
-  return (path.indexOf("upload") === 0 ? "https://pic.zdmhyg.cn/" : "https://zzzznnn.lkkwip.cn/") + path;
+  return COVER_CDN + raw.replace(/^\/+/, "");
 }
 
-function toItem(row, tabName) {
-  const episodeCount = number(row && (row.totalEpisode || row.updateEpisode));
-  const tags = [];
-  if (row && row.anchor) tags.push(text(row.anchor).slice(0, 12));
-  const rawTags = Array.isArray(row && row.tagNames) ? row.tagNames : [];
-  for (let i = 0; i < rawTags.length && tags.length < 3; i++) {
-    if (rawTags[i]) tags.push(String(rawTags[i]).slice(0, 12));
+function cleanName(value) {
+  return text(value).replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F\u200D\u20E3]/gu, "").replace(/\s+/g, " ").trim();
+}
+
+function toItem(row) {
+  const raw = row || {};
+  const id = text(raw.id).trim();
+  if (!id) return null;
+  const cover = coverUrl(raw.verticalCover || raw.horizontalCover || raw.cover || raw.img || raw.pic);
+  const parts = [];
+  const total = number(raw.totalEpisode || raw.currentEpisode);
+  if (total > 0) parts.push("共 " + total + " 集");
+  const tags = Array.isArray(raw.tagDetails) ? raw.tagDetails : [];
+  const names = [];
+  for (let i = 0; i < tags.length && names.length < 3; i++) {
+    const name = cleanName(tags[i] && tags[i].name);
+    if (name) names.push(name);
   }
-  const remarks = [];
-  if (episodeCount) remarks.push("共 " + episodeCount + " 集");
-  if (tags.length) remarks.push(tags.join("·"));
+  if (names.length) parts.push(names.join("·"));
   return {
-    vod_id: text(row && row.id),
-    vod_name: text(row && row.title).slice(0, 200),
-    vod_pic: coverUrl(row && (row.cover || row.horizontalCover)),
-    vod_remarks: remarks.join(" · ")
+    vod_id: id,
+    vod_name: cleanName(raw.title || raw.name).slice(0, 200) || ("黄果旧版 " + id),
+    vod_pic: cover,
+    vod_remarks: parts.join(" · ")
   };
 }
 
-async function tabs() {
-  if (state.tabs && Date.now() - state.tabsAt < TTL) return state.tabs;
-  const data = await api("/api/app/playlet-tab/all");
-  const rows = Array.isArray(data) ? data : (data && data.list) || [];
-  const items = [];
-  for (let i = 0; i < rows.length; i++) {
-    const tab = rows[i];
-    if (tab && tab.id && tab.name) items.push({ id: String(tab.id), name: String(tab.name).slice(0, 24) });
-  }
-  if (!items.length) throw failure("黄果旧版没有返回可用分类", "EMPTY");
-  state.tabs = items;
-  state.tabsAt = Date.now();
-  return items;
+function countOf(data) {
+  return Array.isArray(data) ? data : data && Array.isArray(data.list) ? data.list : [];
 }
 
-async function tabPage(tabId, page) {
-  const current = Math.max(1, number(page) || 1);
-  const key = "tab:" + tabId + ":" + current;
-  const hit = tabCache.get(key);
-  if (hit && Date.now() - hit.at < 3 * 60 * 1000) return hit.value;
-  const data = await api("/api/app/playlet/home/tab/" + encodeURIComponent(tabId), {
-    pageNumber: current,
-    pageSize: PAGE_SIZE,
-    tabSortType: "1"
-  });
-  const rows = Array.isArray(data && data.list) ? data.list : [];
+async function dramaModules() {
+  if (state.modules && Date.now() - state.modulesAt < TTL) return state.modules;
+  const out = await api("/api/app/modules/list/v2");
+  const rows = [];
+  const seen = {};
+  const home = Array.isArray(out && out.homePage) ? out.homePage : [];
+  for (let i = 0; i < home.length; i++) {
+    const row = home[i];
+    if (!row || !row.id) continue;
+    if (text(row.homeContentType).toUpperCase() !== "DRAMA") continue;
+    const id = text(row.id);
+    if (seen[id]) continue;
+    seen[id] = true;
+    rows.push({ id: id, name: cleanName(row.moduleName || row.name || id) || id });
+  }
+  if (!rows.length) {
+    const page = Array.isArray(out && out.dramaPage) ? out.dramaPage : [];
+    for (let i = 0; i < page.length; i++) {
+      const row = page[i];
+      const id = text(row && row.id);
+      if (!id || seen[id]) continue;
+      seen[id] = true;
+      rows.push({ id: id, name: cleanName(row.moduleName || row.name || id) || id });
+    }
+  }
+  state.modules = rows;
+  state.modulesAt = Date.now();
+  return rows;
+}
+
+async function tagOptions() {
+  if (state.tags && Date.now() - state.tagsAt < TTL) return state.tags;
+  try {
+    const out = await api("/api/app/media_tag/list", { pageNumber: 1, pageSize: 60 });
+    const rows = Array.isArray(out && out.list) ? out.list : [];
+    const list = [];
+    const seen = {};
+    for (let i = 0; i < rows.length && list.length < 30; i++) {
+      const row = rows[i] || {};
+      if (row.isDelete === true) continue;
+      if (row.kind != null && Number(row.kind) !== 8) continue;
+      if (row.dimension && text(row.dimension) !== "剧场") continue;
+      const id = text(row.id).trim();
+      const name = cleanName(row.name).slice(0, 12);
+      if (!id || !name || seen[id] || seen["n:" + name]) continue;
+      seen[id] = true;
+      seen["n:" + name] = true;
+      list.push({ id: id, name: name });
+    }
+    if (list.length) {
+      state.tags = list;
+      state.tagsAt = Date.now();
+    }
+    return list;
+  } catch (error) {
+    return [];
+  }
+}
+
+function sortOfKey(key) {
+  if (key === "latest") return 2;
+  if (key === "collect") return 4;
+  return 1;
+}
+
+async function pageFromDramaList(params, current) {
+  const data = await api("/api/app/media/drama/list", params);
+  const rows = countOf(data);
   const list = [];
   for (let i = 0; i < rows.length; i++) {
     const item = toItem(rows[i]);
-    if (item.vod_id && item.vod_name) list.push(item);
+    if (item) list.push(item);
   }
-  const result = {
-    page: current,
-    pagecount: rows.length >= PAGE_SIZE ? current + 1 : current,
-    hasMore: rows.length >= PAGE_SIZE,
-    list: list
-  };
-  tabCache.set(key, { at: Date.now(), value: result });
-  if (tabCache.size > 48) tabCache.delete(tabCache.keys().next().value);
-  return result;
+  return { page: current, pagecount: current + 1, hasMore: Boolean(data && data.hasNext), list: list };
+}
+
+async function pageFromModule(moduleId, current) {
+  const data = await api("/api/app/media/drama/home", { moduleId: moduleId, pageNumber: current, pageSize: PAGE_SIZE });
+  const rows = countOf(data && data.grid);
+  const list = [];
+  for (let i = 0; i < rows.length; i++) {
+    const item = toItem(rows[i]);
+    if (item) list.push(item);
+  }
+  const hasMore = Boolean(data && data.grid && data.grid.hasNext);
+  return { page: current, pagecount: current + 1, hasMore: hasMore, list: list };
+}
+
+async function pageFromTag(tagId, sortType, current) {
+  const data = await apiPost("/api/app/media/library/search", {
+    tagIds: [String(tagId)],
+    sortType: sortType,
+    pageNumber: current,
+    pageSize: PAGE_SIZE,
+    mediaType: "drama"
+  });
+  const rows = countOf(data);
+  const list = [];
+  for (let i = 0; i < rows.length; i++) {
+    const item = toItem(rows[i]);
+    if (item) list.push(item);
+  }
+  return { page: current, pagecount: current + 1, hasMore: Boolean(data && data.hasNext), list: list };
 }
 
 async function home(filter) {
-  const list = await tabs();
+  const modules = await dramaModules();
+  const tags = await tagOptions();
+  const classes = modules.map((row) => ({ type_id: "mod:" + row.id, type_name: row.name }));
+  const filters = [];
+  if (tags.length) {
+    filters.push({
+      key: "tag_id",
+      name: "标签",
+      types: [],
+      options: tags.map((row) => ({ value: row.id, name: row.name }))
+    });
+  }
   return {
-    class: list.map((tab) => ({ type_id: tab.id, type_name: tab.name })),
-    filters: [],
-    rankings: []
+    class: classes,
+    filters: filters,
+    rankings: [
+      { id: "rank:hot", name: "热播榜" },
+      { id: "rank:latest", name: "最新上架" },
+      { id: "rank:collect", name: "最多收藏" }
+    ]
   };
 }
 
 async function category(tid, page, filter, extend) {
-  let key = text(tid).trim();
-  if (!key || key === "new" || key === "latest" || key === "rank:hot") {
-    const list = await tabs();
-    key = list[0].id;
+  const current = Math.max(1, number(page) || 1);
+  const key = text(tid).trim();
+  const pickedTag = filter && filter.tag_id ? text(filter.tag_id).trim() : "";
+  let sortType = 1;
+  if (key === "rank:latest" || key === "latest") sortType = 2;
+  else if (key === "rank:collect" || key === "collect") sortType = 4;
+  else if (key === "rank:hot" || key === "hot") sortType = 1;
+
+  if (pickedTag) return await pageFromTag(pickedTag, sortType, current);
+  if (key.indexOf("mod:") === 0) return await pageFromModule(key.slice(4), current);
+  if (key === "rank:hot" || key === "rank:latest" || key === "rank:collect" || key === "hot" || key === "latest" || key === "collect") {
+    return await pageFromDramaList({ sortType: sortType, pageNumber: current, pageSize: PAGE_SIZE }, current);
   }
-  return await tabPage(key, page);
+  const modules = await dramaModules();
+  if (modules.length) {
+    let target = null;
+    for (let i = 0; i < modules.length; i++) {
+      if (modules[i].id === key) {
+        target = modules[i];
+        break;
+      }
+    }
+    if (target) return await pageFromModule(target.id, current);
+  }
+  return await pageFromDramaList({ sortType: 1, pageNumber: current, pageSize: PAGE_SIZE }, current);
 }
 
 async function search(keyword, quick, page) {
   const word = text(keyword).replace(/\s+/g, " ").trim().slice(0, 60);
   const current = Math.max(1, number(page) || 1);
   if (!word) return { page: 1, pagecount: 0, hasMore: false, list: [] };
-  const data = await api("/api/app/playlet/keyword/search", {
-    keyword: word,
-    pageNumber: current,
-    pageSize: PAGE_SIZE
-  });
-  const rows = Array.isArray(data && data.list) ? data.list : [];
+  const data = await api("/api/app/media/search", { keyword: word, kind: 4, pageNumber: current, pageSize: PAGE_SIZE, sortType: 1 });
+  const rows = countOf(data);
   const list = [];
   for (let i = 0; i < rows.length; i++) {
     const item = toItem(rows[i]);
-    if (item.vod_id && item.vod_name) list.push(item);
+    if (item) list.push(item);
   }
-  return {
-    page: current,
-    pagecount: rows.length >= PAGE_SIZE ? current + 1 : current,
-    hasMore: rows.length >= PAGE_SIZE,
-    list: list
-  };
+  return { page: current, pagecount: current + 1, hasMore: Boolean(data && data.hasNext), list: list };
+}
+
+async function allEpisodes(rid) {
+  const rows = [];
+  for (let page = 1; page <= 50; page++) {
+    const data = await api("/api/app/media_content/list", {
+      mediaId: rid,
+      sortType: 0,
+      pageNumber: page,
+      pageSize: 100
+    });
+    const part = countOf(data);
+    for (let i = 0; i < part.length; i++) rows.push(part[i]);
+    if (!data || !data.hasNext || part.length === 0) break;
+  }
+  return rows;
 }
 
 async function detail(id) {
   const rid = text(id).replace(/^huangguo-legacy:/, "").trim();
   if (!/^[0-9a-f]{16,32}$/i.test(rid)) throw failure("无效的黄果旧版剧集 ID", "INVALID_ID");
-  const data = await api("/api/app/playlet/detail/" + encodeURIComponent(rid));
+  const data = await api("/api/app/media/info", { id: rid });
   const info = toItem(data);
-  if (!info.vod_name) throw failure("黄果旧版没有返回这部剧", "NOT_FOUND");
-  let rows = Array.isArray(data && data.chapters) ? data.chapters : [];
-  if (!rows.length) {
-    const extra = await api("/api/app/playlet-chapter/list/" + encodeURIComponent(rid));
-    rows = Array.isArray(extra) ? extra : (extra && extra.list) || [];
-  }
+  if (!info) throw failure("黄果旧版没有返回这部剧", "NOT_FOUND");
+  const rows = await allEpisodes(rid);
   const episodes = [];
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     if (!row) continue;
-    const no = number(row.currentEpisode) || i + 1;
+    const no = number(row.episodeNumber) || i + 1;
     episodes.push({
       no: no,
-      title: (text(row.title).trim() || ("第 " + no + " 集")).replace(/[#$]/g, ""),
-      videoUrl: text(row.videoUrl)
+      title: (cleanName(row.name || row.title) || ("第 " + no + " 集")).replace(/[#$]/g, "")
     });
   }
   episodes.sort((a, b) => a.no - b.no);
@@ -379,26 +510,22 @@ async function play(flag, id, flags) {
   const rid = cut >= 0 ? raw.slice(0, cut) : raw;
   const epNo = cut >= 0 ? number(raw.slice(cut + 1)) : 0;
   if (!rid || !epNo) throw failure("黄果旧版缺少播放参数", "MISSING_EPISODE");
-  const data = await api("/api/app/playlet/detail/" + encodeURIComponent(rid));
-  let rows = Array.isArray(data && data.chapters) ? data.chapters : [];
-  if (!rows.length) {
-    const extra = await api("/api/app/playlet-chapter/list/" + encodeURIComponent(rid));
-    rows = Array.isArray(extra) ? extra : (extra && extra.list) || [];
-  }
+  const rows = await allEpisodes(rid);
   let hit = null;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     if (!row) continue;
-    const no = number(row.currentEpisode) || i + 1;
+    const no = number(row.episodeNumber) || i + 1;
     if (no === epNo) {
       hit = row;
       break;
     }
   }
-  if (!hit || !hit.videoUrl) throw failure("这一集没有可用的播放地址", "NO_URL");
+  const videoUrl = text(hit && (hit.videoUrl || hit.h265Url)).trim();
+  if (!hit || !videoUrl) throw failure("这一集没有可用的播放地址", "NO_URL");
   const token = await login(false, false);
   const base = state.base || BASES[0];
-  const url = base + "/api/app/vid/h5/m3u8/" + encodeURIComponent(hit.videoUrl) + "?token=" + encodeURIComponent(token) + "&c=" + encodeURIComponent(CDN);
+  const url = base + "/api/app/vid/h5/m3u8/" + encodeURIComponent(videoUrl) + "?token=" + encodeURIComponent(token) + "&c=" + encodeURIComponent(CDN);
   return {
     parse: 0,
     url: url,
@@ -408,9 +535,10 @@ async function play(flag, id, flags) {
 
 function init(extend) {
   state.token = "";
-  state.tabs = null;
-  state.tabsAt = 0;
-  tabCache.clear();
+  state.modules = null;
+  state.modulesAt = 0;
+  state.tags = null;
+  state.tagsAt = 0;
 }
 
 var spider = {
