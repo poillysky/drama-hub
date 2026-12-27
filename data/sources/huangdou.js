@@ -21,12 +21,12 @@
 const meta = {
   id: "huangdou",
   name: "黄豆",
-  version: "1.0.0",
+  version: "1.1.0",
   tier: "private",
   content: "成人短剧",
   noDirect: false,
   proxy: "",
-  description: "App 接口 · 成人短剧 · 频道分类/搜索",
+  description: "App 接口 · 成人短剧 · 频道分类/细分筛选/搜索",
   author: "drama-hub",
   type: "video",
   icon: "https://raw.githubusercontent.com/poillysky/drama-hub/main/web/brand/drama/huangdou.png",
@@ -451,7 +451,8 @@ function listFromResponse(out, page, pageSize) {
 
 async function navList() {
   if (state.nav) return state.nav;
-  const out = await api("/drama/navList", {}, true);
+  // with_filters=1 一次带回每个频道下的子分类/筛选，省掉逐频道再请求 navFilter。
+  const out = await api("/drama/navList", { with_filters: "1" }, true);
   const data = out && out.data ? out.data : out;
   const rows = rowsOf(data);
   const nav = [];
@@ -461,6 +462,8 @@ async function navList() {
     const name = text(rows[i].name).trim();
     if (!code || !name || seen[code] || code === "hot" || code === "new") continue;
     seen[code] = true;
+    const filters = Array.isArray(rows[i].filters) ? rows[i].filters : [];
+    if (filters.length) state.navFilters[code] = filters;
     nav.push({ code: code, name: name });
   }
   state.nav = nav.length ? nav : FALLBACK_CATEGORIES.slice();
@@ -478,11 +481,46 @@ async function navFilter(code) {
   return rows;
 }
 
+function subOptions(tabs) {
+  const options = [];
+  const seen = {};
+  for (let i = 0; i < tabs.length; i++) {
+    const row = tabs[i] || {};
+    const name = text(row.name || row.title).trim();
+    if (!name || seen[name]) continue;
+    seen[name] = true;
+    // value 用 navFilter 原始下标，category() 按同一份 tabs 直接取对应项。
+    options.push({ value: String(i), name: name });
+  }
+  return options;
+}
+
 async function home(filter) {
   const nav = await navList();
+  const groups = [];
+  const rows = await Promise.all(
+    nav.map(async (row) => {
+      try {
+        const tabs = await navFilter(row.code);
+        return { row: row, options: subOptions(tabs) };
+      } catch (error) {
+        return { row: row, options: [] };
+      }
+    })
+  );
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].options.length > 1) {
+      groups.push({
+        key: "sub_" + rows[i].row.code,
+        name: rows[i].row.name + "分类",
+        types: [rows[i].row.code],
+        options: rows[i].options
+      });
+    }
+  }
   return {
     class: nav.map((row) => ({ type_id: row.code, type_name: row.name })),
-    filters: [],
+    filters: groups,
     // 无独立榜单接口：/drama/list 的 order=hot/new 做真实排序映射。
     rankings: [
       { id: "hot", name: "热播榜" },
@@ -505,7 +543,8 @@ async function category(tid, page, filter, extend) {
 
   const code = key;
   const tabs = await navFilter(code);
-  const picked = tabs.length ? tabs[0] : null;
+  const subIndex = filter && filter["sub_" + code] != null ? number(filter["sub_" + code]) : 0;
+  const picked = tabs.length ? tabs[subIndex] || tabs[0] : null;
   const tabId = picked ? text(picked.tab).trim() : "";
   const filterSpec = picked && picked.filter && typeof picked.filter === "object" ? picked.filter : null;
 
@@ -537,8 +576,11 @@ async function category(tid, page, filter, extend) {
     if (filterSpec.cat_id) params.cat_id = String(filterSpec.cat_id);
     if (filterSpec.tag_id) params.tag_id = String(filterSpec.tag_id);
     if (filterSpec.source) params.source = String(filterSpec.source);
+    if (filterSpec.pay_type) params.pay_type = String(filterSpec.pay_type);
+    if (filterSpec.canvas) params.canvas = String(filterSpec.canvas);
     params.order = text(filterSpec.order).trim() || "new:top";
-    const out = await api("/drama/list", params, true);
+    // 旧 /drama/list 对 cat_id 无效，当前 App 已统一走 /v2/drama/list。
+    const out = await api("/v2/drama/list", params, true);
     return listFromResponse(out, current, PAGE_SIZE);
   }
 
