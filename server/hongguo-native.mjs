@@ -1,84 +1,128 @@
 import crypto from "node:crypto";
-import { gzipSync } from "node:zlib";
 import { request } from "./kernel/http.mjs";
-import { signPlayer } from "./hongguo-sign.mjs";
+import { signPlayerHeaders, playerBranch } from "./hongguo-sign.mjs";
 
 /**
- * 红果原生 App 取流：匿名设备注册 + video_tab GET 取播放模型。
+ * 红果原生 App 取流：匿名设备注册 + video_model POST 取播放模型。
  *
- * 2026-12-18 起 POST video_model 全链回 200 空包，video_tab GET + player 签名仍可用；
- * 每台匿名设备基本只有一次有效模型额度，失败/额度耗尽时自动换新设备重试。
+ * 2026-12-27 起旧版 video_tab / x-argus 签名链返回 200 空包，改用新版 App 协议：
+ * - 设备注册：/service/2/device_register/ 明文 JSON，携带新设备档案与 device_token/egdi；
+ * - 播放模型：/novel/player/video_model/v1/ POST，X-Khronos / X-Helios / X-Medusa 签名，
+ *   并用 _rticket 偏移命中 selector=12 的签名分支；
+ * - 新设备档案沿用 Redmi 25053RT47C / Android 16 / App 7.4.9.32。
+ * 每台匿名设备基本只有一次有效模型额度，失败时自动换新设备重试。
  * 返回值结构与旧 worker-a `/play` 的 model 一致（video_list[] + encrypt_info.spade_a），
  * 后续下载与 CENC 解密由 server/hongguo.mjs 复用。
  */
 
-const REGISTER_URL =
-  "https://log5-applog-lf.fqnovel.com/service/2/device_register/?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1";
-const KDF_SALT = Buffer.from(
-  "4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58",
-  "hex",
-);
-const PLAYBACK_UA =
-  "com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)";
-const VIDEO_UA =
-  "com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)";
-
-const TAB_APIS = [
-  "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/",
-  "https://api5-normal-hl.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/",
-  "https://api5-normal-lf.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/",
-];
-const TAB_QUERY = {
-  aid: "8662",
-  app_name: "novelread",
-  version_code: "74332",
-  version_name: "7.4.3.32",
-  channel: "vivo_8662_64",
-  device_platform: "android",
-  device_type: "PGT-AN10",
-  os_version: "12",
-  update_version_code: "74332",
+const GENERATION = {
+  version_name: "7.4.9.32",
+  version_code: 74932,
+  field21: 369,
+  channel: "update_64",
+  host_abi: "arm64-v8a",
+  selector: 12,
 };
 
-const MAX_DEVICE_ATTEMPTS = 3;
+const PROFILE = {
+  device_model: "25053RT47C",
+  device_type: "25053RT47C",
+  device_brand: "Redmi",
+  device_manufacturer: "Xiaomi",
+  os_version: "16",
+  os_api: "36",
+  build_id: "W528JS",
+  version_name: GENERATION.version_name,
+  channel: GENERATION.channel,
+  ua: `com.phoenix.read/${GENERATION.version_code} (Linux; U; Android 16; zh_CN; 25053RT47C; Build/W528JS; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)`,
+};
 
-function pythonUrlEncode(values) {
-  const encode = (item) =>
-    encodeURIComponent(String(item == null ? "" : item)).replace(
-      /[!'()]/g,
-      (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase(),
-    );
-  return Object.entries(values)
-    .map(([key, value]) => encode(key) + "=" + encode(value))
-    .join("&");
+const REGISTER_HOSTS = [
+  "log5-applog-lf.fqnovel.com",
+  "log5-applog.fqnovel.com",
+  "log3-applog.fqnovel.com",
+  "ib.snssdk.com",
+  "log.snssdk.com",
+];
+
+const MODEL_HOSTS = [
+  "reading.snssdk.com",
+  "api5-normal-sinfonlinea.fqnovel.com",
+  "api5-normal-sinfonlineb.fqnovel.com",
+  "api5-normal-sinfonlinec.fqnovel.com",
+  "api5-normal-lf.fqnovel.com",
+  "api5-normal.fqnovel.com",
+  "api5-normal-hl.fqnovel.com",
+  "api5-normal-lq.fqnovel.com",
+  "reading-hl.snssdk.com",
+  "reading-lq.snssdk.com",
+];
+
+const STATELESS_COOKIE = "__rex_hongguo_local=1";
+const MAX_DEVICE_ATTEMPTS = 3;
+const PROCESS_STARTED = Date.now();
+const DEVICE_TOKEN_NONCE = "A" + encode64(crypto.randomBytes(18)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+// 复用匿名设备身份，减少频繁注册触发上游限流；取流失败时再换新设备。
+let activeGuest = null;
+
+function encode64(input) {
+  return Buffer.from(input).toString("base64");
 }
 
-function createRegistrationRequest() {
+function randomHex(size) {
+  return Array.from(crypto.randomBytes(size), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function uuid() {
+  return randomHex(4) + "-" + randomHex(2) + "-4" + randomHex(2).slice(1) + "-a" + randomHex(2).slice(1) + "-" + randomHex(6);
+}
+
+function installTimeFor(seed, now) {
+  let hash = 0;
+  for (const ch of String(seed)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return now - (2 + (hash % 8)) * 86400000 - (hash % 86400) * 1000;
+}
+
+function parseJSON64(text) {
+  const safe = String(text || "").replace(/"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (token) => {
+    if (token[0] === '"' || /[.eE]/.test(token)) return token;
+    return Number.isSafeInteger(Number(token)) ? token : JSON.stringify(token);
+  });
+  return JSON.parse(safe);
+}
+
+function createDevice() {
+  const id = () => String(7000000000000000000n + BigInt("0x" + randomHex(8)) % 999999999999999999n);
+  return { device_id: id(), install_id: id() };
+}
+
+async function registerPlayerGuest(proxy) {
+  const profile = { ...createDevice(), ...PROFILE };
   const now = Date.now();
-  const cdid = crypto.randomUUID();
+  const cdid = uuid();
+  const openudid = randomHex(10);
+  const installedAt = installTimeFor(openudid, now);
   const header = {
     display_name: "红果免费短剧",
-    update_version_code: 74332,
-    manifest_version_code: 74332,
-    app_version_minor: "7.4.3.32",
+    update_version_code: GENERATION.version_code,
+    manifest_version_code: GENERATION.version_code,
+    app_version_minor: GENERATION.version_name,
     aid: 8662,
-    channel: "update_64",
+    channel: GENERATION.channel,
     package: "com.phoenix.read",
-    app_version: "7.4.3.32",
-    version_code: 74332,
+    app_version: GENERATION.version_name,
+    version_code: GENERATION.version_code,
     sdk_version: "3.7.0-rc.34-fanqie-xiaoshuo",
     sdk_target_version: 29,
-    git_hash: "3a88f4e",
     os: "Android",
-    os_version: "16",
+    os_version: profile.os_version,
     os_api: 36,
-    device_model: "25053RT47C",
-    device_brand: "Redmi",
-    device_manufacturer: "Redmi",
-    cpu_abi: "arm64-v8a",
-    release_build: "b5e187f",
+    device_model: profile.device_model,
+    device_brand: profile.device_brand,
+    device_manufacturer: profile.device_manufacturer,
+    cpu_abi: GENERATION.host_abi,
     density_dpi: 520,
-    display_density: "mdpi",
+    display_density: "xxxhdpi",
     resolution: "1280x2772",
     language: "zh",
     timezone: 8,
@@ -86,12 +130,14 @@ function createRegistrationRequest() {
     not_request_sender: 0,
     carrier: "CHINA MOBILE",
     mcc_mnc: "46000",
-    rom: "eng.root.20231116.160340",
+    rom: "1135",
     rom_version: "W528JS release-keys",
-    cdid,
+    git_hash: "3a88f4e",
     sig_hash: "56a962410c494bbaf0b58dba20cae56f",
-    openudid: crypto.randomBytes(8).toString("hex"),
-    clientudid: crypto.randomUUID(),
+    release_build: "b5e187f",
+    cdid,
+    openudid,
+    clientudid: uuid(),
     ipv6_list: [],
     region: "CN",
     tz_name: "Asia/Shanghai",
@@ -99,140 +145,64 @@ function createRegistrationRequest() {
     sim_region: "cn",
     sim_serial_number: [],
     oaid_may_support: false,
-    req_id: crypto.randomUUID(),
+    req_id: uuid(),
     device_platform: "android",
     custom: {
       account_region_src: "fallback",
+      host_bit: GENERATION.host_abi === "arm64-v8a" ? 64 : 32,
       account_region: "cn",
-      host_bit: 64,
       dragon_device_type: "phone",
     },
     pre_installed_channel: "",
-    apk_first_install_time: now,
+    apk_first_install_time: installedAt,
     is_system_app: 0,
     sdk_flavor: "china",
     guest_mode: 0,
   };
-  const compressed = gzipSync(Buffer.from(JSON.stringify({ magic_tag: "ss_app_log", header, _gen_time: now })));
-  const random = crypto.randomBytes(32);
-  const derived = crypto
-    .createHash("sha512")
-    .update(Buffer.concat([crypto.createHash("sha512").update(random).digest(), KDF_SALT]))
-    .digest();
-  const cipher = crypto.createCipheriv("aes-128-cbc", derived.subarray(0, 16), derived.subarray(16, 32));
-  const plaintext = Buffer.concat([crypto.createHash("sha512").update(compressed).digest(), compressed]);
-  const data = Buffer.concat([
-    Buffer.from("746305100000", "hex"),
-    random,
-    cipher.update(plaintext),
-    cipher.final(),
-  ]);
-  const headers = {
-    "User-Agent": PLAYBACK_UA,
-    Accept: "application/json",
-    "Content-Type": "application/octet-stream;tt-data=a",
-    "log-encode-type": "gzip",
-    "x-ss-dp": "8662",
-    "x-ss-req-ticket": String(now),
-    "x-vc-bdturing-sdk-version": "4.0.3.cn",
-    lc: "101",
-    "sdk-version": "2",
-    "passport-sdk-version": "5051452",
-    "x-neptune": "-8|50:51:59:30:40:47:49:39",
-    "x-ss-stub": crypto.createHash("md5").update(data).digest("hex").toUpperCase(),
-  };
-  return { cdid, data, headers };
-}
-
-function deviceIdOf(json, name) {
-  const preferred = json && json[`${name}_str`];
-  const value = preferred === undefined || preferred === null || preferred === "" ? json && json[name] : preferred;
-  if (typeof value === "number") return Number.isSafeInteger(value) && value > 0 ? String(value) : "";
-  return typeof value === "string" && /^\d{1,30}$/.test(value) && /[1-9]/.test(value) ? value : "";
-}
-
-function parseCookieHeader(setCookie, iid) {
-  const rows = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
-  const pairs = [];
-  const seen = new Set();
-  for (const row of rows) {
-    const first = String(row || "").split(";")[0].trim();
-    if (!first || !first.includes("=")) continue;
-    const key = first.slice(0, first.indexOf("=")).trim();
-    if (!key || key.toLowerCase() === "ttreq" || seen.has(key.toLowerCase())) continue;
-    seen.add(key.toLowerCase());
-    pairs.push(first);
+  let lastError = null;
+  for (const host of REGISTER_HOSTS) {
+    try {
+      const at = Date.now();
+      const res = await request(`https://${host}/service/2/device_register/?req_id=${uuid()}&_rticket=${at}`, {
+        method: "POST",
+        timeout: 15000,
+        maxBytes: 1 << 20,
+        proxy,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "user-agent": profile.ua,
+          accept: "application/json",
+          "cache-control": "no-cache, no-store",
+          cookie: STATELESS_COOKIE,
+        },
+        body: JSON.stringify({ magic_tag: "ss_app_log", header: { ...header, req_id: uuid() }, _gen_time: at }),
+      });
+      if (res.status < 200 || res.status >= 300) {
+        lastError = new Error(`红果设备注册 HTTP ${res.status}`);
+        continue;
+      }
+      const result = parseJSON64(res.text());
+      const deviceId = String(result.device_id_str ?? result.device_id ?? "");
+      const installId = String(result.install_id_str ?? result.install_id ?? "");
+      if (![deviceId, installId].every((value) => /^[1-9]\d{9,23}$/.test(value))) {
+        lastError = new Error("红果设备注册未返回有效身份");
+        continue;
+      }
+      return {
+        ...profile,
+        device_id: deviceId,
+        install_id: installId,
+        cdid,
+        cookie: STATELESS_COOKIE,
+        apk_first_install_time: installedAt,
+        egdi: typeof (result.klink_egdi ?? result.egdi) === "string" ? result.klink_egdi ?? result.egdi : "",
+        device_token: typeof result.device_token === "string" ? result.device_token : "",
+      };
+    } catch (error) {
+      lastError = error;
+    }
   }
-  const has = (name) => seen.has(name.toLowerCase());
-  if (!has("install_id") && iid) pairs.push("install_id=" + iid);
-  if (!has("store-region-src")) pairs.push("store-region-src=did");
-  if (!has("store-region")) pairs.push("store-region=cn-bj");
-  return pairs.join("; ");
-}
-
-async function registerDevice(proxy) {
-  const { cdid, data, headers } = createRegistrationRequest();
-  const res = await request(REGISTER_URL, {
-    method: "POST",
-    headers,
-    body: data,
-    timeout: 15000,
-    maxBytes: 1 << 20,
-    proxy,
-  });
-  if (res.status < 200 || res.status >= 300) throw new Error("红果设备注册 HTTP " + res.status);
-  let json;
-  try {
-    json = JSON.parse(res.text());
-  } catch {
-    throw new Error("红果设备注册返回格式异常");
-  }
-  const deviceId = deviceIdOf(json, "device_id");
-  const iid = deviceIdOf(json, "install_id") || deviceIdOf(json, "iid");
-  if (!deviceId || !iid) throw new Error("红果设备注册未返回有效身份");
-  return {
-    device_id: deviceId,
-    iid,
-    cdid,
-    cookie: parseCookieHeader(res.headers["set-cookie"], iid),
-    created_at: Date.now(),
-  };
-}
-
-function buildTabRequest(vid, device) {
-  const ticket = Date.now();
-  const ts = Math.floor(ticket / 1000);
-  const query = pythonUrlEncode({
-    ...TAB_QUERY,
-    iid: device.iid,
-    cdid: device.cdid,
-    device_id: device.device_id,
-    video_id: String(vid),
-    video_id_type: "0",
-    device_level: "1",
-    need_all_video_definition: "1",
-    need_mp4_align: "0",
-    use_os_player: "0",
-    video_platform: "1024",
-    source: "0",
-    from_video_id: "",
-    ts,
-    _rticket: ticket,
-  });
-  return {
-    query,
-    headers: {
-      "User-Agent": VIDEO_UA,
-      Accept: "application/json; charset=utf-8,application/x-protobuf",
-      "Content-Type": "application/json; charset=UTF-8",
-      "sdk-version": "2",
-      "x-xs-from-web": "0",
-      "passport-sdk-version": "5051452",
-      "x-ss-dp": TAB_QUERY.aid,
-      Cookie: device.cookie,
-      ...signPlayer({ query, ts }),
-    },
-  };
+  throw lastError || new Error("红果设备注册失败");
 }
 
 function cleanUrl(value) {
@@ -284,14 +254,14 @@ async function finalizeModel(model, device, proxy) {
     const fallback = parseFallbackUrl(model.fallback_api);
     if (fallback) {
       const res = await request(fallback, {
-        headers: { "User-Agent": VIDEO_UA, Cookie: device.cookie },
+        headers: { "User-Agent": PROFILE.ua, Cookie: device.cookie },
         timeout: 15000,
         maxBytes: 4 << 20,
         proxy,
       });
       if (res.status >= 200 && res.status < 300) {
         try {
-          const outer = JSON.parse(res.text());
+          const outer = parseJSON64(res.text());
           const info = (outer.video_info && outer.video_info.data) || outer.data || outer;
           if (info && info.video_list) {
             model = { ...model, video_list: info.video_list, key_seed: info.key_seed || model.key_seed };
@@ -357,59 +327,148 @@ function extractEntry(json, vid) {
   return null;
 }
 
+function videoModelRequest(vid, guest) {
+  const device = {
+    ...guest,
+    ...PROFILE,
+    field21: GENERATION.field21,
+    device_sec_device_token: guest.device_token || DEVICE_TOKEN_NONCE,
+    process_started: PROCESS_STARTED,
+  };
+  const bodyObj = {
+    video_id: vid,
+    biz_param: {
+      video_platform: 0,
+      video_id_type: 0,
+      device_level: 2,
+      need_all_video_definition: true,
+      need_mp4_align: false,
+      use_os_player: false,
+      source: 4,
+      from_video_id: "",
+      detail_page_version: 0,
+      use_server_dns: false,
+      disable_digg_stat: false,
+      disable_video_relate_book: false,
+      screen_width_px: "1920",
+    },
+  };
+  const body = Buffer.from(JSON.stringify(bodyObj), "utf8");
+  return { device, body };
+}
+
+async function fetchModelFromHosts(vid, guest, proxy) {
+  const { device, body } = videoModelRequest(vid, guest);
+  let lastError = null;
+  for (const host of MODEL_HOSTS) {
+    const now = Date.now();
+    const ts = Math.floor(now / 1000);
+    const params = {
+      aid: "8662",
+      app_name: "novelread",
+      version_code: String(GENERATION.version_code),
+      version_name: GENERATION.version_name,
+      update_version_code: String(GENERATION.version_code),
+      manifest_version_code: String(GENERATION.version_code),
+      os: "android",
+      ssmix: "a",
+      channel: GENERATION.channel,
+      device_platform: "android",
+      device_type: device.device_type,
+      device_brand: device.device_brand,
+      os_version: device.os_version,
+      os_api: device.os_api,
+      ac: "wifi",
+      language: "zh",
+      host_abi: GENERATION.host_abi,
+      iid: device.install_id,
+      cdid: device.cdid,
+      device_id: device.device_id,
+      ...(device.egdi ? { egdi: device.egdi } : {}),
+    };
+    let url = "";
+    for (let offset = 0; offset <= 1023; offset++) {
+      const query = Object.entries({ ...params, _rticket: String(now + offset) })
+        .map(([key, value]) => encodeURIComponent(key) + "=" + encodeURIComponent(value))
+        .join("&");
+      url = `https://${host}/novel/player/video_model/v1/?${query}`;
+      if (playerBranch(url, body, ts) === GENERATION.selector) break;
+    }
+    const headers = {
+      ...signPlayerHeaders(url, body, ts, crypto.randomBytes(32), device),
+      "User-Agent": "okhttp/4.12.0",
+      Accept: "application/json",
+      "x-ss-stub": crypto.createHash("md5").update(body).digest("hex").toUpperCase(),
+      "content-type": "application/json; charset=utf-8",
+      cookie: STATELESS_COOKIE,
+      ...(device.device_token ? { "x-tt-dt": device.device_token } : {}),
+    };
+    try {
+      const res = await request(url, {
+        method: "POST",
+        headers,
+        body,
+        timeout: 15000,
+        maxBytes: 4 << 20,
+        proxy,
+      });
+      if (res.status !== 200) {
+        lastError = new Error("红果 video_model HTTP " + res.status);
+        continue;
+      }
+      const text = res.text();
+      if (!text.trim()) {
+        lastError = new Error("红果 video_model 空响应");
+        continue;
+      }
+      let json;
+      try {
+        json = parseJSON64(text);
+      } catch {
+        lastError = new Error("红果 video_model 返回非 JSON");
+        continue;
+      }
+      const code = Number(json.code !== undefined ? json.code : json.BaseResp?.StatusCode || 0);
+      if (code !== 0) {
+        lastError = new Error("红果 video_model 业务拒绝 code=" + code);
+        continue;
+      }
+      const rawModel = extractEntry(json, vid);
+      if (!rawModel) {
+        lastError = new Error("红果 video_model 未返回本集模型");
+        continue;
+      }
+      const model = await finalizeModel(rawModel, device, proxy);
+      if (model) return model;
+      lastError = new Error("红果 video_model 模型没有可播放档位");
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError || new Error("红果 video_model 请求失败");
+}
+
 export async function fetchHongguoModel(vid, { proxy = "" } = {}) {
   const id = String(vid || "").trim();
   if (!/^\d+$/.test(id)) throw new Error("红果分集 vid 非法");
   let lastError = null;
   for (let attempt = 0; attempt < MAX_DEVICE_ATTEMPTS; attempt++) {
-    let device;
-    try {
-      device = await registerDevice(proxy);
-    } catch (error) {
-      lastError = error;
-      continue;
-    }
-    for (const api of TAB_APIS) {
-      const { query, headers } = buildTabRequest(id, device);
+    let guest = attempt === 0 ? activeGuest : null;
+    if (!guest) {
       try {
-        const res = await request(api + "?" + query, {
-          headers,
-          timeout: 15000,
-          maxBytes: 4 << 20,
-          proxy,
-        });
-        if (res.status !== 200) {
-          lastError = new Error("红果 video_tab HTTP " + res.status);
-          continue;
-        }
-        const text = res.text();
-        if (!text.trim()) {
-          lastError = new Error("红果 video_tab 空响应");
-          continue;
-        }
-        let json;
-        try {
-          json = JSON.parse(text);
-        } catch {
-          lastError = new Error("红果 video_tab 返回非 JSON");
-          continue;
-        }
-        const code = Number(json.Code !== undefined ? json.Code : json.code || 0);
-        if (code !== 0) {
-          lastError = new Error("红果 video_tab 业务拒绝 code=" + code);
-          continue;
-        }
-        const rawModel = extractEntry(json, id);
-        if (!rawModel) {
-          lastError = new Error("红果 video_tab 未返回本集模型");
-          continue;
-        }
-        const model = await finalizeModel(rawModel, device, proxy);
-        if (model) return model;
-        lastError = new Error("红果 video_tab 模型没有可播放档位");
+        guest = await registerPlayerGuest(proxy);
       } catch (error) {
         lastError = error;
+        continue;
       }
+    }
+    try {
+      const model = await fetchModelFromHosts(id, guest, proxy);
+      activeGuest = guest;
+      return model;
+    } catch (error) {
+      if (activeGuest === guest) activeGuest = null;
+      lastError = error;
     }
   }
   throw new Error("红果原生 App 取流失败：" + String((lastError && lastError.message) || "未知错误"));

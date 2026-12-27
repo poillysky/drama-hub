@@ -1,4 +1,5 @@
 import { baseUrlOf } from "./kernel/playlist.mjs";
+import { getSettings } from "./kernel/settings.mjs";
 
 /**
  * Rex（ForwardWidget）短剧模块生成（对齐 MorePlay /bridge/widget.js 与 VigilRec relay_api.rs）。
@@ -21,15 +22,41 @@ export function createRex({ registry, appVersion, loadHome, normalizeHome }) {
   // 源首页偶发失败（冷却/限流）时沿用上一次成功的目录，避免 Rex 里分类/筛选整块消失。
   const lastKnown = new Map();
 
+  function sourceOrder() {
+    const order = getSettings().sources && getSettings().sources.order;
+    return Array.isArray(order) ? order : [];
+  }
+
+  // 源列表统一排序：正经源在上（红果第一），私密源在最下面；同分区按设置页配置顺序。
+  function orderedRows(rows) {
+    const order = sourceOrder();
+    const rank = (id) => {
+      const index = order.indexOf(id);
+      return index < 0 ? order.length + 1 : index;
+    };
+    return rows.slice().sort((a, b) => {
+      const tierA = a.tier === "private" ? 1 : 0;
+      const tierB = b.tier === "private" ? 1 : 0;
+      if (tierA !== tierB) return tierA - tierB;
+      if (a.id === "hongguo" && b.id !== "hongguo") return -1;
+      if (b.id === "hongguo" && a.id !== "hongguo") return 1;
+      return rank(a.id) - rank(b.id);
+    });
+  }
+
   function fingerprintOf() {
-    return registry
-      .list({ includeDisabled: false })
-      .map((row) => `${row.id}@${row.version || ""}`)
-      .join("|");
+    return (
+      registry
+        .list({ includeDisabled: false })
+        .map((row) => `${row.id}@${row.version || ""}`)
+        .join("|") +
+      "#" +
+      sourceOrder().join(",")
+    );
   }
 
   async function buildCatalog() {
-    const rows = registry.list({ includeDisabled: false });
+    const rows = orderedRows(registry.list({ includeDisabled: false }));
     const settled = await Promise.allSettled(
       rows.map(async (row) => {
         let home = null;
@@ -96,7 +123,7 @@ export function createRex({ registry, appVersion, loadHome, normalizeHome }) {
 
   function link(req) {
     const base = baseOf(req);
-    const rows = registry.list({ includeDisabled: false });
+    const rows = orderedRows(registry.list({ includeDisabled: false }));
     return {
       url: `${base}/api/rex/widget.js`,
       collection_url: `${base}/api/rex/widgets.rex`,
@@ -483,10 +510,20 @@ function dhStripPrefix(source, id) {
   return text.indexOf(prefix) === 0 ? text.slice(prefix.length) : text;
 }
 
-function dhToItem(src, item) {
+function dhCover(cfg, raw) {
+  var cover = String(raw == null ? "" : raw).trim();
+  if (!cover) return "";
+  if (cover.indexOf("//") === 0) {
+    return (String((cfg && cfg.server) || "").indexOf("https:") === 0 ? "https:" : "http:") + cover;
+  }
+  if (cover.charAt(0) === "/") return String((cfg && cfg.server) || "") + cover;
+  return cover;
+}
+
+function dhToItem(cfg, src, item) {
   var name = String((item && item.name) || "");
   var rawId = dhStripPrefix(src.id, item && item.id);
-  var cover = String((item && item.pic) || "");
+  var cover = dhCover(cfg, item && item.pic);
   var remarks = String((item && item.remarks) || "");
   var link = dhEncode({
     s: src.id,
@@ -497,9 +534,9 @@ function dhToItem(src, item) {
   });
   var desc = [src.name, remarks].filter(Boolean).join(" · ");
   var out = {
-    id: "dh-vod-" + src.id + "-" + rawId,
+    id: link,
     type: "url",
-    mediaType: "movie",
+    mediaType: "tv",
     title: name || rawId,
     subtitle: remarks,
     description: desc,
@@ -584,14 +621,14 @@ async function loadList(params) {
   var data = await dhGet(cfg, "/api/category" + query);
   if (!data || !Array.isArray(data.items)) throw new Error("分类列表返回异常");
   return data.items.map(function (item) {
-    return dhToItem(src, item);
+    return dhToItem(cfg, src, item);
   });
 }
 
 async function loadDetail(input) {
   var raw = typeof input === "string"
     ? input
-    : String((input && (input.link || input.id || input.videoUrl)) || "");
+    : String((input && (input.link || input.id || input.videoUrl || input.url)) || "");
   var info = dhDecode(raw);
   if (!info || !info.s) throw new Error("无法识别的短剧链接，请从片单重新打开");
   var cfg = dhCfg(typeof input === "object" ? input : {});
@@ -604,7 +641,7 @@ async function loadDetail(input) {
   );
   if (!data || !data.id) return null;
   var src = dhFindSource(sourceId) || { id: sourceId, name: sourceId };
-  var cover = String(data.pic || info.c || "");
+  var cover = dhCover(cfg, data.pic || info.c || "");
   var title = String(data.name || info.n || "");
   var flag = String(data.flag || "");
   var episodes = Array.isArray(data.episodes) ? data.episodes : [];
@@ -619,11 +656,12 @@ async function loadDetail(input) {
       t: title
     });
     var item = {
-      id: "dh-ep-" + sourceId + "-" + (index + 1),
+      id: link,
       type: "url",
       mediaType: "tv",
       title: String(ep.name || ("第" + (index + 1) + "集")),
       episode: index + 1,
+      season: 1,
       playerType: "app",
       link: link
     };
@@ -634,15 +672,16 @@ async function loadDetail(input) {
     }
     return item;
   });
+  var detailLink = dhEncode({ s: sourceId, v: String(data.id), n: title, c: cover, r: String(data.remarks || "") });
   var detail = {
-    id: "dh-detail-" + sourceId + "-" + String(videoId).replace(/[^\w-]/g, "_"),
+    id: detailLink,
     type: "url",
     mediaType: "tv",
     title: title || "未命名短剧",
     description: String(data.desc || info.r || data.remarks || ""),
     genreTitle: src.name,
     playerType: "app",
-    link: dhEncode({ s: sourceId, v: String(data.id), n: title, c: cover, r: String(data.remarks || "") }),
+    link: detailLink,
     episodeItems: episodeItems
   };
   if (cover) {
@@ -655,7 +694,7 @@ async function loadDetail(input) {
 
 async function loadResource(params) {
   params = params || {};
-  var raw = String(params.link || params.videoUrl || params.id || "");
+  var raw = String(params.link || params.videoUrl || params.id || params.url || "");
   var info = dhDecode(raw);
   if (!info || !info.s) return [];
   var cfg = dhCfg(params);
@@ -712,7 +751,7 @@ async function search(params) {
       .then(function (data) {
         var items = data && Array.isArray(data.items) ? data.items : [];
         return items.map(function (item) {
-          return dhToItem(src, item);
+          return dhToItem(cfg, src, item);
         });
       })
       .catch(function () {

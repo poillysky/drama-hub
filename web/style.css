@@ -1521,6 +1521,51 @@ html[data-density="compact"] .card .name {
   margin-bottom: 22px;
 }
 
+.settings-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 14px;
+}
+
+.settings-head .page-title {
+  margin: 0;
+}
+
+.settings-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 10px 5px 7px;
+}
+
+.settings-back-arrow {
+  margin-top: -2px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.settings-entry {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.settings-entry:hover {
+  background: var(--p-s2);
+}
+
+.settings-arrow {
+  flex: none;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--p-dim);
+}
+
 .group-title {
   margin: 0 0 8px 4px;
   font-size: 11px;
@@ -1601,6 +1646,11 @@ html[data-density="compact"] .card .name {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* 输入框左侧与上方图标右侧的文字列对齐（图标 30px + 间距 12px） */
+.setting-row.stack > .text-input-row {
+  padding-left: 42px;
 }
 
 .text-input-row input {

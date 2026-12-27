@@ -36,6 +36,8 @@ const state = {
   // 聚合搜索：按源分组的结果（后端 /api/search?source=all）
   searchGroups: [],
   view: "browse",
+  // 设置二级页：空串显示设置入口列表，否则显示对应设置分区。
+  settingsSection: "",
   // 源管理里改动过源列表/排序/隐藏后置位，回到浏览页时重新拉源与首页。
   browseStale: false,
   accessCode: localStorage.getItem("dh_access") || "",
@@ -289,7 +291,10 @@ function setView(view) {
   }
   if (view === "history") return renderHistory();
   if (view === "favorites") return renderFavorites();
-  if (view === "settings") return renderSettings();
+  if (view === "settings") {
+    state.settingsSection = "";
+    return renderSettings();
+  }
   if (view === "manage") return renderManage();
 }
 
@@ -1695,21 +1700,77 @@ function textRow({ icon, title, desc, value, placeholder, onSave, type }) {
 
 function groupCard(title, rows) {
   const group = el("div", "settings-group");
-  group.append(el("div", "group-title", title));
+  if (title) group.append(el("div", "group-title", title));
   const card = el("div", "settings-card");
   for (const row of rows) card.append(row);
   group.append(card);
   return group;
 }
 
+const SETTINGS_SECTIONS = [
+  { id: "playback", title: "播放", icon: "play", desc: "自动连播、续播进度、倍速、广告过滤与分片预热" },
+  { id: "ui", title: "界面", icon: "palette", desc: "外观主题、布局密度与备注显示" },
+  { id: "network", title: "缓存与网络", icon: "database", desc: "分片并发、缓存上限与运行状态" },
+  { id: "proxy", title: "代理", icon: "shield", desc: "全局出站代理开关与地址" },
+  { id: "rex", title: "Rex 播放器", icon: "link", desc: "导入链接、合集链接与离线 JS" },
+  { id: "data", title: "数据", icon: "server", desc: "历史、收藏、私密区访问码、源管理与重置" },
+];
+
 function renderSettings() {
+  const section = state.settingsSection || "";
+  if (!section) return renderSettingsMenu();
+  return renderSettingsSection(section);
+}
+
+// 设置主页：只列设置区域入口，点击进入对应分区。
+function renderSettingsMenu() {
   app.innerHTML = "";
   const wrap = el("div", "settings-wrap");
   wrap.append(el("h2", "page-title", "设置"));
+  const card = el("div", "settings-card");
+  for (const section of SETTINGS_SECTIONS) {
+    const row = el("button", "setting-row settings-entry");
+    row.type = "button";
+    const icon = el("div", "setting-icon");
+    icon.append(svgIcon(section.icon));
+    const main = el("div", "setting-main");
+    main.append(el("div", "setting-title", section.title));
+    main.append(el("div", "setting-desc", section.desc));
+    const arrow = el("span", "settings-arrow", "›");
+    row.append(icon, main, arrow);
+    row.onclick = () => {
+      state.settingsSection = section.id;
+      renderSettings();
+      window.scrollTo(0, 0);
+    };
+    card.append(row);
+  }
+  wrap.append(card);
+  app.append(wrap);
+}
+
+function renderSettingsSection(section) {
+  const active = SETTINGS_SECTIONS.some((item) => item.id === section) ? section : "playback";
+  const meta = SETTINGS_SECTIONS.find((item) => item.id === active);
+  app.innerHTML = "";
+  const wrap = el("div", "settings-wrap");
+  const head = el("div", "settings-head");
+  const back = el("button", "ghost settings-back");
+  back.type = "button";
+  back.append(el("span", "settings-back-arrow", "‹"), el("span", null, "设置"));
+  back.onclick = () => {
+    state.settingsSection = "";
+    renderSettings();
+    window.scrollTo(0, 0);
+  };
+  head.append(back, el("h2", "page-title", meta.title));
+  wrap.append(head);
+  let cacheStatsBox = null;
   const prefs = state.settings.playback;
   const ui = state.settings.ui;
   const net = state.settings.network;
 
+  if (active === "playback") {
   /* 播放 */
   const playbackRows = [
     settingRow({
@@ -1820,11 +1881,13 @@ function renderSettings() {
       }),
     );
   }
-  wrap.append(groupCard("播放", playbackRows));
+  wrap.append(groupCard("", playbackRows));
+  }
 
+  if (active === "ui") {
   /* 界面 */
   wrap.append(
-    groupCard("界面", [
+    groupCard("", [
       settingRow({
         icon: "palette",
         title: "外观主题",
@@ -1862,7 +1925,9 @@ function renderSettings() {
       }),
     ]),
   );
+  }
 
+  if (active === "network") {
   /* 缓存与网络 */
   const cacheCard = el("div", "settings-card");
   cacheCard.append(
@@ -1926,13 +1991,16 @@ function renderSettings() {
   cacheCard.append(actions);
 
   const netGroup = el("div", "settings-group");
-  netGroup.append(el("div", "group-title", "缓存与网络"), cacheCard);
+  netGroup.append(cacheCard);
   wrap.append(netGroup);
+  cacheStatsBox = stats;
+  }
 
+  if (active === "proxy") {
   /* 代理 */
   const proxy = state.settings.proxy || { url: "", enabled: true };
   wrap.append(
-    groupCard("代理", [
+    groupCard("", [
       settingRow({
         icon: "shield",
         title: "启用代理",
@@ -1963,7 +2031,9 @@ function renderSettings() {
       }),
     ]),
   );
+  }
 
+  if (active === "rex") {
   /* Rex 播放器 */
   const rexCard = el("div", "settings-card");
   const rexLinkInput = el("input");
@@ -2051,7 +2121,7 @@ function renderSettings() {
   rexDownloadRow.append(rexDownload);
   rexCard.append(rexLinkRow, rexCollectionRow, rexDownloadRow);
   const rexGroup = el("div", "settings-group");
-  rexGroup.append(el("div", "group-title", "Rex 播放器"), rexCard);
+  rexGroup.append(rexCard);
   rexGroup.append(el("div", "hint", "Rex 全局参数里可填私密区访问码；更换域名或反代后可在 Rex 内覆盖服务地址。"));
   wrap.append(rexGroup);
 
@@ -2069,10 +2139,12 @@ function renderSettings() {
       rexLinkInput.placeholder = "读取失败";
       rexCollectionInput.placeholder = "读取失败";
     });
+  }
 
+  if (active === "data") {
   /* 数据 */
   wrap.append(
-    groupCard("数据", [
+    groupCard("", [
       settingRow({
         icon: "trash",
         title: "清空观看历史",
@@ -2174,9 +2246,10 @@ function renderSettings() {
       }),
     ]),
   );
+  }
 
   app.append(wrap);
-  refreshCacheStats(stats);
+  if (cacheStatsBox) refreshCacheStats(cacheStatsBox);
 }
 
 async function refreshCacheStats(box) {

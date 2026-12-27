@@ -458,6 +458,7 @@ sources   order[] / hidden[]
 - 对外根地址优先级：`PUBLIC_URL` 环境变量 > 反代头（`X-Forwarded-Proto/Host`、`Forwarded`、`X-Original-Host`）> `Origin`/`Referer` > `Host`，对齐 VigilRec `base_url_from_headers`；未固定 `PUBLIC_URL` 时反代需透传外部域名。
 - 目录缓存：按 `源 id@version` 指纹 + 5 分钟 TTL；源启停/更新后指纹变化立即重建；源首页拉取失败时仍保留该源模块，仅以「全部 (`__all__`)」分类兜底。
 - 设置页「Rex 播放器」分组展示导入链接、合集链接与「下载 .js」按钮；复制在非 HTTPS 下用 textarea 兜底 `execCommand("copy")`。
+- 1.0.8 修复：源顺序按 `settings.sources.order`（正经源在前、红果第一、私密源最下，顺序变化计入目录指纹）；列表/详情/分集项 `id` 统一为可解码 link、`mediaType` 统一 `tv`；`dhCover()` 补全源内相对封面；`loadDetail`/`loadResource` 兼容 `input.url`/`params.url`；设置页改为二级分区（主页 6 个入口：播放 / 界面 / 缓存与网络 / 代理 / Rex 播放器 / 数据）。
 
 ## 6. 已完成源
 
@@ -507,6 +508,7 @@ sources   order[] / hidden[]
   - 解密产物本身合法：`stsd` 为 `hvc1`、`hvcC` 含 VPS/SPS/PPS，视频样本 NAL 长度自洽，macOS `avconvert -p PresetHEVCHighestQuality` 可转码成功。
   - “一直加载中”的真因是前端：`video` 原先只监听 `canplay` 移除提示、**没有 `error` 监听**，浏览器拒绝解码 H.265 时提示永不消失。已在 `web/app.js` 补 `error` 处理 + 12s 看门狗，明确提示改用 Safari / 切档重试（暂不做服务端转码）。
 - 因为解密在宿主，源侧 `play()` 不再发网络请求，**不会再把上游抖动记成健康度失败导致冷却**。
+- **2026-12-27 App 7.4.9.32 新协议**（旧 `video_tab` + x-argus 链回 200 空包）：`server/hongguo-native.mjs` 改走 `/service/2/device_register/` 明文注册 → `/novel/player/video_model/v1/` POST（`X-Khronos / X-Helios / X-Medusa` 签名，`_rticket` 偏移命中 selector 12）；`server/hongguo-sign.mjs` 换新签名；匿名设备复用、失败换新设备重试。
 
 #### 围观 `weiguan`
 
